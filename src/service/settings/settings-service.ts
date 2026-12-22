@@ -1,0 +1,2306 @@
+// ═══════════════════════════════════════════════════════════════
+// service/settings/settings-service.ts — 设置加载/保存编排
+// 从 04_shared_helpers.js 迁入
+//
+// 这两个函数混合了数据读写 + UI 同步 + 运行时状态操作，
+// 属于 service 层（业务编排），不是纯 data 层。
+// ═══════════════════════════════════════════════════════════════
+
+import { STORAGE_KEY_ALL_SETTINGS_ACU, STORAGE_KEY_CUSTOM_TEMPLATE_ACU, normalizeIsolationCode_ACU } from '../../shared/data-constants';
+import { CREATIVE_IDENTITY_LEGACY_PROMPTS_ACU, DEFAULT_BUILTIN_PLOT_PRESETS_ACU, DEFAULT_CHAR_CARD_PROMPT_ACU, DEFAULT_CHAR_CARD_PROMPT_SQL_ACU, DEFAULT_MERGE_SUMMARY_PROMPT_ACU, DEFAULT_PLOT_SETTINGS_ACU, DEFAULT_PLOT_PROMPT_GROUP_ACU, DEFAULT_TABLE_TEMPLATE_ACU, DEFAULT_TIME_RECALL_PLOT_PRESET_ACU, LEGACY_DEFAULT_PROMPTS_V147_ACU, LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ACU, ORIGINAL_DEFAULT_TABLE_TEMPLATE_ACU, TABLE_TEMPLATE_ACU, _set_TABLE_TEMPLATE_ACU } from '../../shared/defaults-json.js';
+import { DEFAULT_AUTO_UPDATE_FREQUENCY_ACU, DEFAULT_AUTO_UPDATE_THRESHOLD_ACU, DEFAULT_AUTO_UPDATE_TOKEN_THRESHOLD_ACU, DEFAULT_PROMPTS_REFACTOR_UPGRADE_VERSION_ACU, LEGACY_VECTOR_KEYWORD_PROMPT_GROUPS_V147_ACU, SUMMARY_INDEX_V2_WRITER_FORCE_ENABLE_VERSION_ACU, TABLE_FILL_PROMPT_FORCE_DEFAULT_VERSION_ACU, USER_PREFILL_PROFILE_FORCE_DEFAULT_VERSION_ACU, USER_PREFILL_VECTOR_FORCE_DEFAULT_VERSION_ACU, TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU, TEMPLATE_ASSISTANT_PROMPT_FORCE_DEFAULT_VERSION_ACU, VECTOR_MEMORY_DEFAULTS_REFRESH_VERSION_ACU, VECTOR_MEMORY_KEYWORD_PROMPT_REFACTOR_VERSION_ACU, VECTOR_MEMORY_LEGACY_MIN_SCORE_DEFAULTS_ACU, VECTOR_MEMORY_RECALL_PARAM_KEYS_ACU, VECTOR_MEMORY_RECALL_PARAMS_FORCE_OVERRIDE_VERSION_ACU, VECTOR_MEMORY_SOURCE_TEXT_UPGRADE_VERSION_ACU, buildDefaultAgentWorldbookControl_ACU, buildDefaultAgentWorldbookPromptTemplates_ACU, buildDefaultPlotWorldbookConfig_ACU, buildDefaultContentOptimizationPromptGroup_ACU, buildDefaultContentRewritePromptGroup_ACU, defaultWorldbookConfig_ACU, defaultVectorMemoryConfig_ACU, type CharacterWorldbookAutoSelectStore_ACU } from '../../shared/defaults';
+import { addDataIsolationHistory_ACU, ensureProfileExists_ACU, normalizeDataIsolationHistory_ACU } from '../../data/repositories/isolation-repo';
+import { TABLE_FILL_MAIN_PROMPT_HISTORY_ACU } from '../../shared/defaults-json.js';
+import { STREAMING_FORCE_DISABLE_VERSION_ACU, TABLE_FILL_TOOL_PROMPT_UPGRADE_VERSION_ACU, TABLE_FILL_TOOL_DEFAULT_OFF_VERSION_ACU, API_PRESET_CONTEXT_TOOL_BACKFILL_VERSION_ACU } from '../../shared/defaults';
+import { adaptTableFillPromptSegmentsToToolMode_ACU, buildTableFillDefaultPromptSegments_ACU } from '../ai/prompt-builder/table-fill-tools';
+import { CREATIVE_IDENTITY_PROMPT_UPGRADE_VERSION_ACU, CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU, CONTENT_SAFETY_PLOT_PRESET_RESTORE_VERSION_ACU } from '../../shared/defaults';
+import { applyCreativeIdentityProfileUpgrade_ACU, applyCreativeIdentityVectorUpgrade_ACU } from './creative-identity-upgrade';
+import { applyContentSafetyProfileDefaults_ACU, CONTENT_SAFETY_PROFILE_PROMPT_KEYS_ACU, restoreCustomPlotPromptGroups_ACU } from './content-safety-upgrade';
+import { upgradeTimeRecallPrefill_ACU } from '../plot/time-recall-prefill';
+import { globalMeta_ACU, listStoredProfileCodes_ACU, loadGlobalMeta_ACU, readProfileSettingsFromStorage_ACU, readProfileTemplateFromStorage_ACU, sanitizeSettingsForProfileSave_ACU, saveGlobalMeta_ACU, setGlobalMetaWriteSuspended_ACU, wasGlobalMetaMissingOnLoad_ACU, writeProfileSettingsToStorage_ACU, writeProfileTemplateToStorage_ACU } from '../../data/repositories/profile-repo';
+import { notifyChatConfigurationChanged_ACU } from '../../shared/chat-configuration-change';
+import { clearProfileTemplateReadFailed_ACU, getSettingsLoadReadinessSnapshot_ACU, isProfileTemplateReadFailed_ACU, markProfileTemplateReadFailed_ACU, notifySettingsDeferredLoadSettled_ACU, setSettingsDeferredLoadPending_ACU, setSettingsStorageReadyForSave_ACU } from '../../shared/settings-load-readiness';
+import { getProfileRecoveryCodes_ACU, setProfileRecoveryCodes_ACU } from './profile-recovery-state';
+import { buildInMemoryDefaultTemplate_ACU, isDefaultTableTemplateCandidate_ACU, normalizeLoadedTemplateObject_ACU, readAndValidateProfileTemplate_ACU } from './settings-template-loader';
+import { SERVER_CONFLICT_NOTICE_TEXT_ACU, evaluateFirstWriteServerGate_ACU, getCurrentSettingsLoadBaseline_ACU, isCurrentSettingsLoadedFromDefaults_ACU, markSettingsFirstWriteCommitted_ACU, recordSettingsLoadBaseline_ACU, resetServerWriteVerificationState_ACU, verifyServerSettingsBeforeFirstWrite_ACU, type ServerSettingsVerificationResult_ACU } from './settings-server-sync';
+import { getCurrentTemplatePresetName_ACU, normalizeTemplatePresetSelectionValue_ACU } from '../../shared/template-preset-utils';
+import { persistSettingsToStorage_ACU } from '../../data/storage/config-storage';
+import { ConfigStorageReadError_ACU, readConfigObject_ACU } from '../../data/storage/config-read';
+import { getCurrentVectorMemoryConfig_ACU } from '../vector/vector-memory-config';
+import { isIndexedDbAvailable_ACU } from '../../shared/idb-import-temp';
+import { configIdbCacheLoaded_ACU, ensureConfigIdbCacheLoaded_ACU, getConfigStorage_ACU, initTavernSettingsBridge_ACU, isConfigLoadBackendStale_ACU, isTavernBridgeInitSettled_ACU, markConfigLoadBackend_ACU, migrateKeyToTavernStorageIfNeeded_ACU, pendingSettingsReloadFromIdb_ACU, setConfigBackendStaleHandler_ACU, _set_pendingSettingsReloadFromIdb_ACU} from '../../data/storage/tavern-storage';
+import { getSettingsPersistenceSnapshot_ACU, type SettingsPersistenceState_ACU } from '../../data/storage/settings-save-confirm';
+import { ensureTagRulesCompat_ACU } from '../plot/plot-logic';
+import { getDefaultTemplateSnapshot_ACU, getTemplatePreset_ACU } from '../template/template-preset-service';
+import { getCurrentIsolationKey_ACU, settings_ACU, _set_settings_ACU} from '../runtime/state-manager';
+import { getCurrentCharSettings_ACU, getCurrentWorldbookConfig_ACU } from './settings-readers';
+import { getCurrentCharacterScopeKey_ACU, resolveCurrentCharacterScope_ACU } from './character-scope';
+import { API_PROMPT_POST_PROCESSING_DEFAULT_ACU, API_REASONING_EFFORT_DEFAULT_ACU, reconcileApiBindingForCurrentChat_ACU } from './api-preset-service';
+import { getCurrentChatTemplateScopeState_ACU, getGlobalTemplateSnapshotForCurrentProfile_ACU, migrateLegacyTemplateScopeForCurrentChat_ACU, normalizeTemplateScopeIsolationKey_ACU, sanitizeTemplateSnapshotForChat_ACU } from '../template/chat-scope';
+import { deepMerge_ACU, logDebug_ACU, logError_ACU, logWarn_ACU } from '../../shared/utils';
+import { notifyNoticeSettingsChanged_ACU, notify_ACU } from '../../shared/notice-hub';
+import { normalizeEditablePromptSegments_ACU } from '../agent/agent-prompt-template';
+
+export type SaveSettingsResult_ACU = {
+  saved: boolean;
+  storageType: 'tavern' | 'indexeddb' | 'memory';
+  warning?: string;
+  error?: string;
+  code?: 'settings_loading' | 'tavern_unavailable' | 'storage_error' | 'server_conflict' | 'server_check_failed';
+  /** 酒馆设置的落盘确认状态（仅 storageType 为 tavern 时提供）；pending 表示宿主尚未确认写入磁盘。 */
+  persistence?: SettingsPersistenceState_ACU;
+  /** 本次保存后最新的设置写入序号。 */
+  writeSeq?: number;
+};
+
+export const TEMPLATE_CORRUPT_NOTICE_TEXT_ACU = '表格模板读取失败，已暂用默认模板，原模板未被修改';
+
+let settingsStorageReadyForSave_ACU = false;
+let settingsReadFailure_ACU: ConfigStorageReadError_ACU | null = null;
+export const _set_settingsStorageReadyForSave_ACU = (val: boolean) => {
+    settingsStorageReadyForSave_ACU = val;
+    setSettingsStorageReadyForSave_ACU(val);
+    if (val) {
+        settingsReadFailure_ACU = null;
+        clearProfileTemplateReadFailed_ACU();
+        resetServerWriteVerificationState_ACU();
+    }
+};
+let settingsReloadAfterIdbScheduled_ACU = false;
+
+function scheduleSettingsReloadAfterIdbReady_ACU(reason: string): void {
+  setSettingsDeferredLoadPending_ACU(true);
+  if (settingsReloadAfterIdbScheduled_ACU) return;
+  settingsReloadAfterIdbScheduled_ACU = true;
+  _set_pendingSettingsReloadFromIdb_ACU(true);
+  logDebug_ACU(`[设置加载] IndexedDB 配置缓存尚未就绪，暂停本轮加载并等待重载：${reason}`);
+  void ensureConfigIdbCacheLoaded_ACU().then(() => {
+      settingsReloadAfterIdbScheduled_ACU = false;
+      if (pendingSettingsReloadFromIdb_ACU) {
+          _set_pendingSettingsReloadFromIdb_ACU(false);
+          loadSettings_ACU();
+          if (!pendingSettingsReloadFromIdb_ACU && !settingsReloadAfterBridgeScheduled_ACU) {
+              notifySettingsDeferredLoadSettled_ACU();
+              notifyChatConfigurationChanged_ACU('fill-mode');
+          }
+      }
+  }).catch(() => {
+      settingsReloadAfterIdbScheduled_ACU = false;
+      logError_ACU('[设置加载] 延迟重载失败，保存门禁保持关闭，请恢复配置后重新加载。');
+  });
+}
+
+let settingsReloadAfterBridgeScheduled_ACU = false;
+let localConfigBackendWarned_ACU = false;
+
+/**
+ * 酒馆设置桥接尚未结束时读不到酒馆设置，不能据此判定“没有配置”：
+ * 否则无痕窗口（本地副本为空）会加载默认值，随后保存会覆盖酒馆服务端的真实配置。
+ */
+function scheduleSettingsReloadAfterBridgeReady_ACU(reason: string): void {
+  setSettingsDeferredLoadPending_ACU(true);
+  if (settingsReloadAfterBridgeScheduled_ACU) return;
+  settingsReloadAfterBridgeScheduled_ACU = true;
+  logDebug_ACU(`[设置加载] 酒馆设置桥接尚未就绪，暂停本轮加载并等待重载：${reason}`);
+  void initTavernSettingsBridge_ACU().catch(() => false).then(() => {
+      settingsReloadAfterBridgeScheduled_ACU = false;
+      try {
+          loadSettings_ACU();
+          if (!pendingSettingsReloadFromIdb_ACU && !settingsReloadAfterBridgeScheduled_ACU) {
+              notifySettingsDeferredLoadSettled_ACU();
+              notifyChatConfigurationChanged_ACU('fill-mode');
+          }
+      } catch (error) {
+          logError_ACU('[设置加载] 桥接就绪后重载失败，保存门禁保持关闭。', error);
+      }
+  });
+}
+
+function reloadSettingsFromTavernBackend_ACU(): void {
+  logWarn_ACU('[设置加载] 酒馆设置已可用，丢弃本地副本并从酒馆设置重新加载。');
+  try {
+      loadSettings_ACU();
+      if (!pendingSettingsReloadFromIdb_ACU && !settingsReloadAfterBridgeScheduled_ACU) {
+          notifySettingsDeferredLoadSettled_ACU();
+          notifyChatConfigurationChanged_ACU('fill-mode');
+      }
+  } catch (error) {
+      logError_ACU('[设置加载] 从酒馆设置重新加载失败，保存门禁保持关闭。', error);
+  }
+}
+
+function reloadSettingsAfterServerConflict_ACU(): void {
+  loadSettings_ACU();
+  if (!pendingSettingsReloadFromIdb_ACU && !settingsReloadAfterBridgeScheduled_ACU) {
+      notifySettingsDeferredLoadSettled_ACU();
+      notifyChatConfigurationChanged_ACU('fill-mode');
+  }
+}
+
+/**
+ * 首次写入前向服务器核对权威设置的异步入口。
+ * 当加载期因配置缺失回落到默认值时，调用方也可显式 await 核对完成再执行保存。
+ */
+export function verifySettingsWithServerBeforeFirstWrite_ACU(
+  options: { force?: boolean } = {},
+): Promise<ServerSettingsVerificationResult_ACU> {
+  return verifyServerSettingsBeforeFirstWrite_ACU({
+      force: options.force,
+      onConflictReload: reloadSettingsAfterServerConflict_ACU,
+      onSettled: () => {
+          if (!pendingSettingsReloadFromIdb_ACU && !settingsReloadAfterBridgeScheduled_ACU) {
+              notifySettingsDeferredLoadSettled_ACU();
+              notifyChatConfigurationChanged_ACU('fill-mode');
+          }
+      },
+  });
+}
+
+function applyGlobalPlotEnabledSetting_ACU(options: { mutateGlobalMeta?: boolean } = {}): { enabled: boolean; globalMetaMutated: boolean } {
+  if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object' || Array.isArray(settings_ACU.plotSettings)) {
+    settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+  }
+
+  let globalMetaMutated = false;
+  if (typeof globalMeta_ACU.plotEnabledGlobal !== 'boolean') {
+    const resolved = settings_ACU.plotSettings.enabled === false ? false : true;
+    if (options.mutateGlobalMeta === true) {
+      globalMeta_ACU.plotEnabledGlobal = resolved;
+      globalMetaMutated = true;
+    }
+    settings_ACU.plotSettings.enabled = resolved;
+    return { enabled: resolved, globalMetaMutated };
+  }
+
+  settings_ACU.plotSettings.enabled = globalMeta_ACU.plotEnabledGlobal === true;
+  return { enabled: settings_ACU.plotSettings.enabled, globalMetaMutated };
+}
+
+function cloneDefaultValue_ACU<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function hasNonEmptyPromptSegments_ACU(value: unknown): boolean {
+  return Array.isArray(value)
+    && value.some(segment => segment && typeof segment === 'object' && typeof (segment as any).content === 'string' && (segment as any).content.trim());
+}
+
+function ensureAgentPromptTemplateDefaults_ACU(): boolean {
+  if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object' || Array.isArray(settings_ACU.plotSettings)) {
+    settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+  }
+  const defaults = buildDefaultAgentWorldbookPromptTemplates_ACU();
+  const current = settings_ACU.plotSettings.agentPromptTemplates;
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    settings_ACU.plotSettings.agentPromptTemplates = cloneDefaultValue_ACU(defaults);
+    return true;
+  }
+  const normalized = {
+    agentDecisionPromptSegments: normalizeEditablePromptSegments_ACU(
+      (current as any).agentDecisionPromptSegments,
+      defaults.agentDecisionPromptSegments,
+    ),
+    agentSkillifyPromptSegments: normalizeEditablePromptSegments_ACU(
+      (current as any).agentSkillifyPromptSegments,
+      defaults.agentSkillifyPromptSegments,
+    ),
+  };
+  const changed = JSON.stringify(current) !== JSON.stringify(normalized);
+  settings_ACU.plotSettings.agentPromptTemplates = normalized;
+  return changed;
+}
+
+function ensureAgentWorldbookControlDefaults_ACU(): boolean {
+  // Legacy/template compatibility only: card-level Agent worldbook control is
+  // stored in TavernDB-ACU-AgentWorldbookConfig entries. Do not treat this
+  // settings field as the current character card's configuration source.
+  if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object' || Array.isArray(settings_ACU.plotSettings)) {
+    settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+  }
+  const defaults = buildDefaultAgentWorldbookControl_ACU();
+  const current = settings_ACU.plotSettings.agentWorldbookControl;
+  let changed = false;
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    settings_ACU.plotSettings.agentWorldbookControl = cloneDefaultValue_ACU(defaults);
+    return true;
+  }
+  const merged = deepMerge_ACU(cloneDefaultValue_ACU(defaults), current);
+  if (!hasNonEmptyPromptSegments_ACU((merged as any).agentDecisionPromptSegments)) {
+    (merged as any).agentDecisionPromptSegments = cloneDefaultValue_ACU(defaults.agentDecisionPromptSegments);
+  }
+  if (!hasNonEmptyPromptSegments_ACU((merged as any).agentSkillifyPromptSegments)) {
+    (merged as any).agentSkillifyPromptSegments = cloneDefaultValue_ACU(defaults.agentSkillifyPromptSegments);
+  }
+  changed = JSON.stringify(current) !== JSON.stringify(merged);
+  settings_ACU.plotSettings.agentWorldbookControl = merged;
+  return changed;
+}
+
+function normalizePromptLineEndings_ACU(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\r\n/g, '\n') : '';
+}
+
+/** 严格按长度、role（大小写无关）与完整正文匹配提示词段数组；用户改写任意一字即返回 false。 */
+function matchesPromptGroup_ACU(group: unknown, reference: unknown): boolean {
+  if (!Array.isArray(group) || !Array.isArray(reference) || group.length === 0 || group.length !== reference.length) {
+    return false;
+  }
+  return group.every((segment: any, index: number) => {
+    const ref = (reference as any[])[index];
+    return !!segment && typeof segment === 'object'
+      && !!ref && typeof ref === 'object'
+      && String(segment.role || '').trim().toLowerCase() === String(ref.role || '').trim().toLowerCase()
+      && normalizePromptLineEndings_ACU(segment.content) === normalizePromptLineEndings_ACU(ref.content);
+  });
+}
+
+function matchesAnyPromptGroup_ACU(group: unknown, references: readonly unknown[] | undefined): boolean {
+  if (!Array.isArray(references) || references.length === 0) return false;
+  return references.some((reference) => matchesPromptGroup_ACU(group, reference));
+}
+
+function matchesAnyPromptString_ACU(value: unknown, references: readonly unknown[] | undefined): boolean {
+  if (typeof value !== 'string' || !Array.isArray(references) || references.length === 0) return false;
+  const normalized = normalizePromptLineEndings_ACU(value);
+  return references.some((ref) => typeof ref === 'string' && normalizePromptLineEndings_ACU(ref) === normalized);
+}
+
+/**
+ * 判断已保存的内置时间召回预设是否未经过用户手动修改：
+ * 仅当其 promptGroup 与 plotTasks 均精确命中已知内置/历史默认快照（或测试最小桩不含提示词组）时返回 true。
+ */
+function isUnmodifiedBuiltinTimeRecallPreset_ACU(current: any): boolean {
+  if (!current || typeof current !== 'object') return false;
+  const legacyV147 = (LEGACY_DEFAULT_PROMPTS_V147_ACU as any)?.timeRecallPromptGroups || [];
+  const legacyCreative = CREATIVE_IDENTITY_LEGACY_PROMPTS_ACU as any;
+  const currentDefault = DEFAULT_TIME_RECALL_PLOT_PRESET_ACU as any;
+  const knownGroups = [
+    currentDefault?.promptGroup,
+    currentDefault?.plotTasks?.[0]?.promptGroup,
+    legacyCreative?.timeRecallGroup,
+    legacyCreative?.timeRecallTask,
+    ...legacyV147,
+  ].filter(Array.isArray);
+
+  const hasPromptGroup = Array.isArray(current.promptGroup) && current.promptGroup.length > 0;
+  const hasPlotTasks = Array.isArray(current.plotTasks) && current.plotTasks.length > 0;
+  if (!hasPromptGroup && !hasPlotTasks) return true;
+  if (hasPromptGroup && !matchesAnyPromptGroup_ACU(current.promptGroup, knownGroups)) return false;
+  if (hasPlotTasks) {
+    if (current.plotTasks.length !== 1) return false;
+    const taskGroup = current.plotTasks[0]?.promptGroup;
+    if (Array.isArray(taskGroup) && taskGroup.length > 0 && !matchesAnyPromptGroup_ACU(taskGroup, knownGroups)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ensureBuiltinPlotPresets_ACU(): boolean {
+  if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object' || Array.isArray(settings_ACU.plotSettings)) {
+    settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+  }
+  if (!Array.isArray(settings_ACU.plotSettings.promptPresets)) {
+    settings_ACU.plotSettings.promptPresets = [];
+  }
+  if (!Array.isArray(DEFAULT_BUILTIN_PLOT_PRESETS_ACU)) return false;
+
+  let changed = false;
+  for (const builtinPreset of DEFAULT_BUILTIN_PLOT_PRESETS_ACU) {
+    const name = String((builtinPreset as any)?.name || '').trim();
+    if (!name) continue;
+    const idx = settings_ACU.plotSettings.promptPresets.findIndex((preset: any) => String(preset?.name || '').trim() === name);
+    const cloned = JSON.parse(JSON.stringify(builtinPreset));
+    if (idx < 0) {
+      settings_ACU.plotSettings.promptPresets.push(cloned);
+      changed = true;
+      continue;
+    }
+    const current = settings_ACU.plotSettings.promptPresets[idx];
+    if (
+      current?._acuBuiltinPresetId === cloned._acuBuiltinPresetId
+      && current?._acuBuiltinPresetVersion !== cloned._acuBuiltinPresetVersion
+    ) {
+      if (cloned._acuBuiltinPresetId === 'time-recall' && !isUnmodifiedBuiltinTimeRecallPreset_ACU(current)) {
+        logDebug_ACU(`[剧情推进预设] 检测到用户已自定义内置预设「${name}」，保留用户改动不覆盖。`);
+        continue;
+      }
+      settings_ACU.plotSettings.promptPresets[idx] = cloned;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// 模板解析、默认签名比对与 DDL 放宽辅助已拆至 settings-template-loader.ts（只读无写回）。
+
+// ═══════════════════════════════════════════════════════════════
+// [剧情推进] 世界书选择以角色卡为单位持久化
+//
+// 权威副本：settings_ACU.plotWorldbookConfigByCharacter[<角色卡键>]
+// 运行时投影：settings_ACU.plotSettings.plotWorldbookConfig（剧情引擎 / Agent / UI 一律读写这里）
+//
+// 加载设置、切换聊天时把当前角色卡的选择投影到运行时字段；保存设置时把运行时字段回写到
+// 当前投影所属的角色卡槽位。这样同一张卡下切换/新建聊天，来源与手动选择保持不变，
+// 且所有既有读取方无需改动。
+// ═══════════════════════════════════════════════════════════════
+
+type PlotWorldbookConfigShape_ACU = {
+  source: 'character' | 'manual';
+  manualSelection: string[];
+  enabledEntries: Record<string, unknown>;
+};
+
+/** 当前 plotSettings.plotWorldbookConfig 投影所属的角色卡键；回写时优先使用，避免宿主状态漂移导致写错槽位。 */
+let projectedPlotWorldbookScopeKey_ACU = '';
+
+function ensurePlotSettingsObject_ACU(): Record<string, any> {
+  if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object' || Array.isArray(settings_ACU.plotSettings)) {
+      settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+  }
+  return settings_ACU.plotSettings as Record<string, any>;
+}
+
+function normalizePlotWorldbookConfig_ACU(raw: unknown): PlotWorldbookConfigShape_ACU {
+  const normalized: PlotWorldbookConfigShape_ACU = buildDefaultPlotWorldbookConfig_ACU();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return normalized;
+  const source = raw as Record<string, any>;
+  normalized.source = source.source === 'manual' ? 'manual' : 'character';
+  if (Array.isArray(source.manualSelection)) {
+      for (const name of source.manualSelection) {
+          const trimmed = String(name || '').trim();
+          if (trimmed && !normalized.manualSelection.includes(trimmed)) normalized.manualSelection.push(trimmed);
+      }
+  }
+  if (source.enabledEntries && typeof source.enabledEntries === 'object' && !Array.isArray(source.enabledEntries)) {
+      normalized.enabledEntries = JSON.parse(JSON.stringify(source.enabledEntries));
+  }
+  return normalized;
+}
+
+function getPlotWorldbookConfigStore_ACU(): Record<string, PlotWorldbookConfigShape_ACU> | null {
+  const store = settings_ACU.plotWorldbookConfigByCharacter;
+  return store && typeof store === 'object' && !Array.isArray(store) ? store : null;
+}
+
+function ensurePlotWorldbookConfigStore_ACU(): Record<string, PlotWorldbookConfigShape_ACU> {
+  const existing = getPlotWorldbookConfigStore_ACU();
+  if (existing) return existing;
+  settings_ACU.plotWorldbookConfigByCharacter = {};
+  return settings_ACU.plotWorldbookConfigByCharacter;
+}
+
+export type PlotWorldbookSelectionApplyResult_ACU = {
+  scopeKey: string;
+  /** restored：恢复了该角色卡已保存的选择；migrated：升级后首次把现有全局选择归入当前卡；
+   *  default：新角色卡从默认值开始；deferred：宿主角色状态未就绪且尚未建立按卡存储，本次保持旧全局行为。 */
+  outcome: 'restored' | 'migrated' | 'default' | 'deferred';
+};
+
+/**
+ * 把当前角色卡保存的剧情世界书选择投影到 plotSettings.plotWorldbookConfig。
+ *
+ * - 已有该角色卡的记录：恢复它（不再像旧逻辑那样强制打回"角色卡绑定世界书"）。
+ * - 升级后首次遇到可靠的角色卡键（按卡存储尚不存在）：把现有全局选择作为该卡的初始值，避免升级后丢失用户选择。
+ *   若此时宿主还取不到角色卡（启动早期），先不建立按卡存储，等 CHAT_CHANGED 再迁移，避免把选择归入错误的键。
+ * - 之后新遇到的角色卡：从默认值（角色卡绑定世界书）开始。
+ */
+export function applyPlotWorldbookSelectionForCurrentCharacter_ACU(): PlotWorldbookSelectionApplyResult_ACU {
+  const plotSettings = ensurePlotSettingsObject_ACU();
+  const scope = resolveCurrentCharacterScope_ACU();
+  const existingStore = getPlotWorldbookConfigStore_ACU();
+
+  if (!existingStore && !scope.reliable) {
+      plotSettings.plotWorldbookConfig = normalizePlotWorldbookConfig_ACU(plotSettings.plotWorldbookConfig);
+      projectedPlotWorldbookScopeKey_ACU = '';
+      return { scopeKey: '', outcome: 'deferred' };
+  }
+
+  const store = ensurePlotWorldbookConfigStore_ACU();
+  const saved = store[scope.key];
+  if (saved && typeof saved === 'object') {
+      plotSettings.plotWorldbookConfig = normalizePlotWorldbookConfig_ACU(saved);
+      store[scope.key] = normalizePlotWorldbookConfig_ACU(plotSettings.plotWorldbookConfig);
+      projectedPlotWorldbookScopeKey_ACU = scope.key;
+      return { scopeKey: scope.key, outcome: 'restored' };
+  }
+
+  const outcome = existingStore ? 'default' : 'migrated';
+  plotSettings.plotWorldbookConfig = outcome === 'migrated'
+      ? normalizePlotWorldbookConfig_ACU(plotSettings.plotWorldbookConfig)
+      : buildDefaultPlotWorldbookConfig_ACU();
+  store[scope.key] = normalizePlotWorldbookConfig_ACU(plotSettings.plotWorldbookConfig);
+  projectedPlotWorldbookScopeKey_ACU = scope.key;
+  logDebug_ACU(`[剧情推进] 角色卡 "${scope.key}" 尚无世界书选择记录，已${outcome === 'migrated' ? '沿用现有全局选择' : '使用默认值'}初始化。`);
+  return { scopeKey: scope.key, outcome };
+}
+
+/**
+ * 把运行时投影回写到其所属角色卡槽位（保存设置前调用）。
+ * 尚未完成任何投影（deferred）时不回写，避免把内容归入错误的键。
+ */
+export function syncPlotWorldbookSelectionToCharacterStore_ACU(): string {
+  if (!projectedPlotWorldbookScopeKey_ACU) return '';
+  const plotSettings = settings_ACU.plotSettings;
+  const cfg = plotSettings && typeof plotSettings === 'object' ? plotSettings.plotWorldbookConfig : null;
+  if (!cfg || typeof cfg !== 'object') return '';
+  ensurePlotWorldbookConfigStore_ACU()[projectedPlotWorldbookScopeKey_ACU] = normalizePlotWorldbookConfig_ACU(cfg);
+  return projectedPlotWorldbookScopeKey_ACU;
+}
+
+/** 仅供测试重置模块级投影状态。 */
+export const _reset_projectedPlotWorldbookScopeKey_ACU = () => { projectedPlotWorldbookScopeKey_ACU = ''; };
+
+/**
+ * 统一写入前置门禁：校验读取失败、延迟加载、后端陈旧及默认态首写服务器核对。
+ * 返回 null 表示允许写入；否则返回阻断结果（不执行任何持久化写回）。
+ */
+function checkSettingsWriteGate_ACU(): SaveSettingsResult_ACU | null {
+  if (settingsReadFailure_ACU) {
+      return { saved: false, storageType: 'memory', code: 'storage_error', error: settingsReadFailure_ACU.message };
+  }
+  if (!settingsStorageReadyForSave_ACU) {
+      if (isIndexedDbAvailable_ACU() && !configIdbCacheLoaded_ACU) {
+          scheduleSettingsReloadAfterIdbReady_ACU('save_before_config_cache_ready');
+      } else {
+          void initTavernSettingsBridge_ACU();
+      }
+      logError_ACU('[设置保存] 设置尚未完成可靠加载，已拒绝本次保存以避免默认配置覆盖真实配置。');
+      return {
+          saved: false,
+          storageType: 'memory',
+          code: 'settings_loading',
+          warning: '设置仍在加载中，本次保存已被阻止以避免覆盖原配置。请稍后重试。',
+      };
+  }
+  // 内存配置来自本地副本，但酒馆设置现已可用：保存会用本地副本覆盖酒馆中的真实配置。
+  // isConfigLoadBackendStale_ACU 返回 true 时已安排从酒馆设置重新加载。
+  if (isConfigLoadBackendStale_ACU()) {
+      settingsStorageReadyForSave_ACU = false;
+      setSettingsStorageReadyForSave_ACU(false);
+      logError_ACU('[设置保存] 已连接酒馆设置，但当前配置来自本地副本；已拒绝保存并从酒馆设置重新加载。');
+      return {
+          saved: false,
+          storageType: 'memory',
+          code: 'settings_loading',
+          warning: '已连接酒馆设置，正在从酒馆重新加载配置，本次保存已被阻止以避免覆盖酒馆中的配置。请稍后重试。',
+      };
+  }
+  // 本轮加载因配置缺失回落到默认值：首次写入酒馆设置前必须向服务器核对，避免覆盖其他设备配置。
+  if (isCurrentSettingsLoadedFromDefaults_ACU()) {
+      let store: any;
+      try {
+          store = getConfigStorage_ACU();
+      } catch (error) {
+          logError_ACU('Failed to probe config storage before first write:', error);
+          return { saved: false, storageType: 'memory', code: 'storage_error', error: '保存设置时发生浏览器存储错误。' };
+      }
+      const gate = evaluateFirstWriteServerGate_ACU(store);
+      if ('code' in gate) {
+          if (gate.driftDetected) {
+              logWarn_ACU('[设置保存] 检测到酒馆设置命名空间已在加载后出现配置，已阻止默认配置覆盖并重新加载。');
+              notify_ACU('warning', SERVER_CONFLICT_NOTICE_TEXT_ACU, { title: '配置防覆盖' });
+              try {
+                  reloadSettingsAfterServerConflict_ACU();
+              } catch (reloadError) {
+                  const errMsg = reloadError instanceof Error ? reloadError.message : '重新加载酒馆配置失败，已保持写入阻止。';
+                  return { saved: false, storageType: 'memory', code: 'storage_error', error: errMsg };
+              }
+              return { saved: false, storageType: 'memory', code: 'server_conflict', error: gate.error };
+          }
+          if (gate.shouldStartCheck) {
+              void verifySettingsWithServerBeforeFirstWrite_ACU();
+          }
+          return {
+              saved: false,
+              storageType: 'memory',
+              code: gate.code,
+              ...(gate.warning ? { warning: gate.warning } : {}),
+              ...(gate.error ? { error: gate.error } : {}),
+          };
+      }
+  }
+  return null;
+}
+
+export function saveSettings_ACU(): SaveSettingsResult_ACU {
+  const blocked = checkSettingsWriteGate_ACU();
+  if (blocked) return blocked;
+
+  // [剧情推进] 运行时世界书选择回写到当前角色卡槽位
+  syncPlotWorldbookSelectionToCharacterStore_ACU();
+
+  // 业务编排：同步隔离码到 globalMeta + 持久化
+  const writeSeqBefore = getSettingsPersistenceSnapshot_ACU().latestWriteSeq;
+  const code = normalizeIsolationCode_ACU(settings_ACU?.dataIsolationCode || globalMeta_ACU?.activeIsolationCode || '');
+  if (globalMeta_ACU && typeof globalMeta_ACU === 'object') {
+    globalMeta_ACU.activeIsolationCode = code;
+    if (code) addDataIsolationHistory_ACU(code, { save: false });
+    normalizeDataIsolationHistory_ACU(globalMeta_ACU.isolationCodeList);
+    saveGlobalMeta_ACU();
+  }
+
+  // 数据层：纯存储持久化
+  if (persistSettingsToStorage_ACU(settings_ACU, code) === false) {
+      return { saved: false, storageType: 'memory', code: 'storage_error', error: '设置持久化失败。' };
+  }
+
+  try {
+      const store = (getConfigStorage_ACU)();
+      if (store && !store._isTavern) {
+          markSettingsFirstWriteCommitted_ACU();
+          if ((isIndexedDbAvailable_ACU)()) {
+              void (initTavernSettingsBridge_ACU)();
+              return { saved: true, storageType: 'indexeddb', code: 'tavern_unavailable', warning: '当前未连接酒馆设置：已保存到 IndexedDB（仅本浏览器可用）。' };
+          } else {
+              void (initTavernSettingsBridge_ACU)();
+              return { saved: true, storageType: 'memory', code: 'tavern_unavailable', warning: '⚠️ 当前未连接酒馆设置且 IndexedDB 不可用，本次修改刷新后会丢失。' };
+          }
+      }
+      const persistence = getSettingsPersistenceSnapshot_ACU();
+      if (persistence.lastFailedWriteSeq > writeSeqBefore) {
+          return {
+              saved: false,
+              storageType: 'tavern',
+              code: 'storage_error',
+              error: '酒馆设置保存调用失败，本次修改未写入磁盘。',
+              persistence: persistence.state,
+              writeSeq: persistence.latestWriteSeq,
+          };
+      }
+      markSettingsFirstWriteCommitted_ACU();
+      return { saved: true, storageType: 'tavern', persistence: persistence.state, writeSeq: persistence.latestWriteSeq };
+  } catch (error) {
+      logError_ACU('Failed to save settings:', error);
+      return { saved: false, storageType: 'memory', code: 'storage_error', error: '保存设置时发生浏览器存储错误。' };
+  }
+}
+
+/** 非空表示处于加载期一次性升级阶段：保存请求只登记，由 loadSettingsFromStorage_ACU 统一保存一次。 */
+let loadSaveDeferral_ACU: { requested: boolean } | null = null;
+
+/**
+ * 一次性升级的保存入口：加载期只登记，加载结束统一保存；其余时机直接保存。
+ * 升级内容与版本标记同在 profile 设置，统一保存失败时两者都不落盘，下次加载重试。
+ */
+function saveSettingsOrDefer_ACU(): Pick<SaveSettingsResult_ACU, 'saved' | 'error' | 'warning'> {
+    if (!loadSaveDeferral_ACU) return saveSettings_ACU();
+    loadSaveDeferral_ACU.requested = true;
+    return { saved: true };
+}
+
+/**
+ * GlobalMeta 缺失且本次将回落到默认槽时，核对存储中是否仍有任意配置档（含默认槽 ''）。
+ * 只要存在任意配置档即暂停写入 GlobalMeta，避免把缺失状态固化；
+ * 仅将非空标识放入隔离历史供用户选回，不把默认槽 '' 写入历史列表。
+ */
+function syncProfileRecovery_ACU(activeCode: string): boolean {
+    const codes = wasGlobalMetaMissingOnLoad_ACU() && !activeCode ? listStoredProfileCodes_ACU() : [];
+    if (codes === null) logWarn_ACU('[Profile] 配置存储不支持枚举，无法核对已有配置档。');
+    const storedCodes = Array.isArray(codes) ? codes : [];
+    const hasAnyStoredProfile = storedCodes.length > 0;
+    const orphaned = storedCodes.filter(code => code);
+    setGlobalMetaWriteSuspended_ACU(hasAnyStoredProfile);
+    setProfileRecoveryCodes_ACU(orphaned.length ? orphaned : null);
+    if (!hasAnyStoredProfile) return false;
+    if (!orphaned.length) {
+        logWarn_ACU('[Profile] 未找到全局元信息，但存储中已存在默认配置档，已暂停写入全局元信息。');
+        return true;
+    }
+    const history = Array.isArray(globalMeta_ACU.isolationCodeList) ? globalMeta_ACU.isolationCodeList : [];
+    globalMeta_ACU.isolationCodeList = [...orphaned, ...history.filter((code: string) => !orphaned.includes(code))];
+    logWarn_ACU(`[Profile] 未找到全局元信息，但存储中仍有配置档（${orphaned.join('、')}），已暂停写入全局元信息，等待选择配置档。`);
+    return true;
+}
+
+/**
+ * 探查目标配置档模板状态：
+ * - 存储读取失败（read_failed）保留结构化错误向上抛出，阻断加载与后续自动写回；
+ * - 模板内容损坏（corrupt）在阶段 4 走隔离回退并保留原存储文本，不中断设置加载。
+ */
+function probeProfileTemplateStatus_ACU(code: string): 'present' | 'missing' | 'corrupt' {
+    try {
+        return readAndValidateProfileTemplate_ACU(code).status;
+    } catch (error) {
+        if (error instanceof ConfigStorageReadError_ACU && error.reason === 'corrupt') {
+            return 'corrupt';
+        }
+        throw error;
+    }
+}
+
+
+export function loadSettings_ACU(): void {
+    settingsStorageReadyForSave_ACU = false;
+    setSettingsStorageReadyForSave_ACU(false);
+    try {
+        loadSettingsFromStorage_ACU();
+    } catch (error) {
+        settingsStorageReadyForSave_ACU = false;
+        setSettingsStorageReadyForSave_ACU(false);
+        settingsReadFailure_ACU = error instanceof ConfigStorageReadError_ACU
+            ? error : new ConfigStorageReadError_ACU('settings', 'read_failed');
+        resetServerWriteVerificationState_ACU();
+        logError_ACU('[设置加载] 已停止加载与自动写回。', settingsReadFailure_ACU);
+        throw settingsReadFailure_ACU;
+    }
+}
+
+function loadSettingsFromStorage_ACU(): void {
+      // 确保酒馆设置桥接已就绪（best-effort，不阻塞）
+      void initTavernSettingsBridge_ACU();
+      if (!configIdbCacheLoaded_ACU && isIndexedDbAvailable_ACU()) {
+          scheduleSettingsReloadAfterIdbReady_ACU('load_before_config_cache_ready');
+          return;
+      }
+      _set_pendingSettingsReloadFromIdb_ACU(false);
+
+      // 桥接未结束前读不到酒馆设置，不能当作“没有配置”而回落到本地副本或默认值。
+      const backendProbe = getConfigStorage_ACU();
+      if (!backendProbe?._isTavern && !isTavernBridgeInitSettled_ACU()) {
+          scheduleSettingsReloadAfterBridgeReady_ACU('load_before_tavern_bridge_ready');
+          return;
+      }
+      const loadBackend: 'tavern' | 'local' = backendProbe?._isTavern ? 'tavern' : 'local';
+      if (loadBackend === 'tavern') {
+          markConfigLoadBackend_ACU('tavern');
+      } else {
+          markConfigLoadBackend_ACU('local');
+          // 酒馆设置稍后可用时，丢弃本地副本并从酒馆设置重新加载。
+          setConfigBackendStaleHandler_ACU(reloadSettingsFromTavernBackend_ACU);
+          if (!localConfigBackendWarned_ACU) {
+              localConfigBackendWarned_ACU = true;
+              logWarn_ACU('[设置加载] 未连接酒馆设置，本次使用本浏览器的本地副本（IndexedDB）；该副本在其他浏览器或无痕窗口中不可见。');
+          }
+      }
+
+      // ── 阶段 1：纯读取与结构校验（本阶段禁止任何持久化写回） ──
+      // 1) 读取全局元信息（跨标识共享：标识列表/当前标识）
+      loadGlobalMeta_ACU();
+      const globalMetaMissingOnLoad = wasGlobalMetaMissingOnLoad_ACU();
+
+      const store = getConfigStorage_ACU();
+      const initialCode = normalizeIsolationCode_ACU(globalMeta_ACU.activeIsolationCode || '');
+      // 先验证当前槽位的设置与模板，不能在确认读取可靠前迁移、改标识或写回任何键。
+      readProfileSettingsFromStorage_ACU(initialCode);
+      probeProfileTemplateStatus_ACU(initialCode);
+      migrateKeyToTavernStorageIfNeeded_ACU(STORAGE_KEY_ALL_SETTINGS_ACU);
+      migrateKeyToTavernStorageIfNeeded_ACU(STORAGE_KEY_CUSTOM_TEMPLATE_ACU);
+      const legacySettingsObj = readConfigObject_ACU(store, STORAGE_KEY_ALL_SETTINGS_ACU);
+      let legacyTemplateRaw: unknown = null;
+      try {
+          legacyTemplateRaw = store?.getItem?.(STORAGE_KEY_CUSTOM_TEMPLATE_ACU) ?? null;
+      } catch {
+          throw new ConfigStorageReadError_ACU(STORAGE_KEY_CUSTOM_TEMPLATE_ACU, 'read_failed');
+      }
+      const legacyCode = normalizeIsolationCode_ACU(legacySettingsObj?.dataIsolationCode || '');
+      const candidateCode = normalizeIsolationCode_ACU(globalMeta_ACU.activeIsolationCode || legacyCode || '');
+      if (candidateCode !== initialCode) {
+          readProfileSettingsFromStorage_ACU(candidateCode);
+          probeProfileTemplateStatus_ACU(candidateCode);
+      }
+
+      // ── 阶段 2：一次性迁移（仅在旧版单份设置/模板真实存在时执行） ──
+      let didLegacyMigration = false;
+      if (!globalMeta_ACU.migratedLegacySingleStore && (legacySettingsObj || legacyTemplateRaw)) {
+          const targetCode = legacyCode; // 旧版 code 就是当时的隔离标识
+          const hasProfileSettings = !!readProfileSettingsFromStorage_ACU(targetCode);
+          const hasProfileTemplate = probeProfileTemplateStatus_ACU(targetCode) !== 'missing';
+          try {
+              if (!hasProfileSettings && legacySettingsObj) {
+                  const toSave = sanitizeSettingsForProfileSave_ACU(legacySettingsObj);
+                  toSave.dataIsolationCode = targetCode;
+                  writeProfileSettingsToStorage_ACU(targetCode, toSave);
+              }
+              if (!hasProfileTemplate) {
+                  if (legacyTemplateRaw && String(legacyTemplateRaw).trim()) {
+                      writeProfileTemplateToStorage_ACU(targetCode, String(legacyTemplateRaw));
+                  }
+              }
+              // 同步迁移"标识列表"到 globalMeta（跨标识共享）
+              if (Array.isArray(legacySettingsObj?.dataIsolationHistory)) {
+                  globalMeta_ACU.isolationCodeList = legacySettingsObj.dataIsolationHistory;
+              }
+              if (targetCode) {
+                  globalMeta_ACU.activeIsolationCode = targetCode;
+                  // 确保 active 在列表里
+                  globalMeta_ACU.isolationCodeList = [targetCode, ...(globalMeta_ACU.isolationCodeList || [])];
+              }
+              normalizeDataIsolationHistory_ACU(globalMeta_ACU.isolationCodeList);
+              globalMeta_ACU.migratedLegacySingleStore = true;
+              saveGlobalMeta_ACU();
+              didLegacyMigration = true;
+              // 迁移完成后移除 legacy 键，避免后续反复读取造成混乱
+              try { store?.removeItem?.(STORAGE_KEY_ALL_SETTINGS_ACU); } catch (e) {}
+              try { store?.removeItem?.(STORAGE_KEY_CUSTOM_TEMPLATE_ACU); } catch (e) {}
+              logDebug_ACU(`[Profile] Migrated legacy single-store -> profile: ${targetCode || '(default)'}`);
+          } catch (e) {
+              logWarn_ACU('[Profile] Legacy migration failed (will keep legacy keys):', e);
+          }
+      }
+
+      // ── 阶段 3：决定活动配置档与恢复边界（不再无条件写回 globalMeta） ──
+      const previousActiveCode = normalizeIsolationCode_ACU(globalMeta_ACU.activeIsolationCode || '');
+      const previousHistoryJson = JSON.stringify(Array.isArray(globalMeta_ACU.isolationCodeList) ? globalMeta_ACU.isolationCodeList : []);
+      const activeCode = normalizeIsolationCode_ACU(globalMeta_ACU.activeIsolationCode || legacyCode || '');
+      globalMeta_ACU.activeIsolationCode = activeCode;
+      if (activeCode) addDataIsolationHistory_ACU(activeCode, { save: false });
+      const globalMetaSuspendedOnLoad = syncProfileRecovery_ACU(activeCode);
+      normalizeDataIsolationHistory_ACU(globalMeta_ACU.isolationCodeList);
+
+      const profileRecoveryPending = globalMetaSuspendedOnLoad || !!(getProfileRecoveryCodes_ACU()?.length);
+      const hasPersistedGlobalMeta = !globalMetaMissingOnLoad || didLegacyMigration;
+      const canPersistGlobalMetaDuringLoad = hasPersistedGlobalMeta && !profileRecoveryPending;
+      let shouldPersistGlobalMetaAfterLoad_ACU = canPersistGlobalMetaDuringLoad && (
+          activeCode !== previousActiveCode
+          || JSON.stringify(globalMeta_ACU.isolationCodeList) !== previousHistoryJson
+      );
+
+      // ── 阶段 4：加载模板（缺失时仅内存默认不写回；损坏时隔离暂用默认不覆盖；存储读取失败直接抛错） ──
+      const templateLoadResult = loadTemplateFromStorage_ACU(activeCode, {
+          allowPersistMigration: canPersistGlobalMetaDuringLoad,
+      });
+      const profileTemplateMissing = templateLoadResult.loaded === 'default';
+
+      // ── 阶段 5：加载设置（缺失时仅内存补齐默认与版本标记，绝不写回存储） ──
+      const defaultSettings = buildDefaultSettings_ACU();
+      let shouldPersistSettingsAfterLoad_ACU = false;
+      let hasPersistedProfileSettings = false;
+
+      try {
+          const savedSettings = readProfileSettingsFromStorage_ACU(activeCode);
+          hasPersistedProfileSettings = savedSettings !== null;
+          if (savedSettings) {
+
+              // [迁移逻辑] 检查旧的顶层 worldbookConfig
+              if (savedSettings.worldbookConfig) {
+                  logDebug_ACU('Migrating legacy worldbookConfig to character-specific settings.');
+                  // 如果存在，并且没有 characterSettings，则创建一个
+                  if (!savedSettings.characterSettings) {
+                      savedSettings.characterSettings = {};
+                  }
+                  // 将旧配置迁移到当前角色卡键下，以便初次加载时使用
+                  // 这里我们假设它应该成为所有未配置角色的基础，但为了简单起见，我们只处理当前角色
+                  const charId = getCurrentCharacterScopeKey_ACU();
+                  if (!savedSettings.characterSettings[charId]) {
+                       savedSettings.characterSettings[charId] = { worldbookConfig: savedSettings.worldbookConfig };
+                  }
+                  // 删除顶层配置
+                  delete savedSettings.worldbookConfig;
+              }
+              
+              // Deep merge saved settings into defaults to ensure new properties are added
+              _set_settings_ACU(deepMerge_ACU(defaultSettings, savedSettings));
+              delete settings_ACU.strictJsonTableFillEnabled;
+              delete settings_ACU.strictJsonCharCardPrompt;
+              delete settings_ACU.strictJsonSqlCharCardPrompt;
+              delete settings_ACU.strictJsonTableFillForceDisableVersion;
+
+              // [剧情推进] 迁移/兜底：确保 plotWorldbookConfig 存在且结构完整
+              if (!settings_ACU.plotSettings) settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+              if (!settings_ACU.plotSettings.plotWorldbookConfig) {
+                  // 兼容旧字段迁移：worldbookSource/selectedWorldbooks -> plotWorldbookConfig
+                  const legacySource = settings_ACU.plotSettings.worldbookSource || 'character';
+                  const legacyBooks = Array.isArray(settings_ACU.plotSettings.selectedWorldbooks) ? settings_ACU.plotSettings.selectedWorldbooks : [];
+                  settings_ACU.plotSettings.plotWorldbookConfig = buildDefaultPlotWorldbookConfig_ACU();
+                  settings_ACU.plotSettings.plotWorldbookConfig.source = (legacySource === 'manual') ? 'manual' : 'character';
+                  settings_ACU.plotSettings.plotWorldbookConfig.manualSelection = legacyBooks;
+              }
+              if (applyGlobalPlotEnabledSetting_ACU({ mutateGlobalMeta: canPersistGlobalMetaDuringLoad }).globalMetaMutated) {
+                  shouldPersistGlobalMetaAfterLoad_ACU = true;
+              }
+              if (!settings_ACU.plotPresetBindings || typeof settings_ACU.plotPresetBindings !== 'object' || Array.isArray(settings_ACU.plotPresetBindings)) {
+                  settings_ACU.plotPresetBindings = {};
+              }
+              if (!settings_ACU.plotTaskApiPresetOverridesById || typeof settings_ACU.plotTaskApiPresetOverridesById !== 'object' || Array.isArray(settings_ACU.plotTaskApiPresetOverridesById)) {
+                  settings_ACU.plotTaskApiPresetOverridesById = {};
+              }
+              if (!settings_ACU.worldbookAutoSelectByCharacter || typeof settings_ACU.worldbookAutoSelectByCharacter !== 'object' || Array.isArray(settings_ACU.worldbookAutoSelectByCharacter)) {
+                  settings_ACU.worldbookAutoSelectByCharacter = {} as CharacterWorldbookAutoSelectStore_ACU;
+              }
+              settings_ACU.currentTemplatePresetName = normalizeTemplatePresetSelectionValue_ACU(settings_ACU.currentTemplatePresetName || '');
+              if (typeof settings_ACU.plotSettings.lastUsedPresetName !== 'string') {
+                  settings_ACU.plotSettings.lastUsedPresetName = '';
+              }
+
+              // [Profile] 强制以 globalMeta.activeIsolationCode 作为当前标识
+              settings_ACU.dataIsolationCode = activeCode;
+              settings_ACU.dataIsolationEnabled = (activeCode !== '');
+
+              // 0TK 全局偏好；向量管线由当前对话的填表模式决定，不再读取旧交火全局开关。
+              if (typeof globalMeta_ACU.zeroTkOccupyModeGlobal === 'boolean') {
+                  settings_ACU.zeroTkOccupyModeDefault = (globalMeta_ACU.zeroTkOccupyModeGlobal === true);
+              } else if (canPersistGlobalMetaDuringLoad) {
+                  globalMeta_ACU.zeroTkOccupyModeGlobal = (settings_ACU.zeroTkOccupyModeDefault === true);
+                  shouldPersistGlobalMetaAfterLoad_ACU = true;
+              }
+
+              // 确保当前角色有配置
+              getCurrentCharSettings_ACU();
+              if (!settings_ACU.characterSettings || typeof settings_ACU.characterSettings !== 'object') {
+                  settings_ACU.characterSettings = {};
+              }
+              const defaultWorldbookConfig = JSON.parse(JSON.stringify(defaultWorldbookConfig_ACU));
+              Object.keys(settings_ACU.characterSettings).forEach((charId) => {
+                  const charSettings = settings_ACU.characterSettings[charId];
+                  if (!charSettings || typeof charSettings !== 'object') return;
+                  const worldbookConfig = charSettings.worldbookConfig;
+                  if (!worldbookConfig || typeof worldbookConfig !== 'object' || Array.isArray(worldbookConfig)) {
+                      charSettings.worldbookConfig = JSON.parse(JSON.stringify(defaultWorldbookConfig));
+                      return;
+                  }
+                  charSettings.worldbookConfig = deepMerge_ACU(
+                      JSON.parse(JSON.stringify(defaultWorldbookConfig)),
+                      worldbookConfig,
+                  );
+              });
+              
+          } else {
+              // 未读取到已保存配置：仅在内存中使用默认值，绝不在此处写回 globalMeta 或 profile 设置。
+              _set_settings_ACU(defaultSettings);
+              // [剧情推进] 默认兜底
+              if (!settings_ACU.plotSettings.plotWorldbookConfig) {
+                  settings_ACU.plotSettings.plotWorldbookConfig = buildDefaultPlotWorldbookConfig_ACU();
+              }
+              applyGlobalPlotEnabledSetting_ACU({ mutateGlobalMeta: false });
+              // [Profile] 强制以 globalMeta.activeIsolationCode 作为当前标识
+              settings_ACU.dataIsolationCode = activeCode;
+              settings_ACU.dataIsolationEnabled = (activeCode !== '');
+              if (typeof globalMeta_ACU.zeroTkOccupyModeGlobal === 'boolean') {
+                  settings_ACU.zeroTkOccupyModeDefault = (globalMeta_ACU.zeroTkOccupyModeGlobal === true);
+              }
+          }
+      } catch (error) {
+          // 读取失败不是首次使用；外层关闭保存门禁并向调用方保留错误。
+          throw error;
+      }
+
+      // 仅当 globalMeta 与当前配置档设置均真实存在且不处于配置档找回态时，才允许在加载期持久化迁移。
+      const canPersistProfileSettingsDuringLoad = hasPersistedProfileSettings && hasPersistedGlobalMeta && !profileRecoveryPending;
+
+      // [剧情推进] 世界书选择以角色卡为单位：把当前角色卡的记录投影到运行时字段。
+      // 必须在本函数内任何 saveSettings_ACU 调用之前完成，否则会把上一张卡的选择回写进当前卡槽位。
+      applyPlotWorldbookSelectionForCurrentCharacter_ACU();
+
+      if (ensureAgentWorldbookControlDefaults_ACU() && canPersistProfileSettingsDuringLoad) {
+          shouldPersistSettingsAfterLoad_ACU = true;
+      }
+      if (ensureAgentPromptTemplateDefaults_ACU() && canPersistProfileSettingsDuringLoad) {
+          shouldPersistSettingsAfterLoad_ACU = true;
+      }
+      // [兼容] 旧标签排除字段自动迁移为新规则组结构
+      ensureTagRulesCompat_ACU(settings_ACU);
+      if (ensureBuiltinPlotPresets_ACU()) {
+          if (canPersistProfileSettingsDuringLoad) {
+              shouldPersistSettingsAfterLoad_ACU = true;
+          }
+          logDebug_ACU('[剧情推进预设] 已补齐内置预设：时间召回');
+      }
+
+      // 清理上一轮可能残留的默认态首写核对基线，确保本轮既有配置迁移可正常落盘，
+      // 并在本轮加载末尾重新登记最新基线。
+      resetServerWriteVerificationState_ACU();
+      settingsStorageReadyForSave_ACU = true;
+      settingsReadFailure_ACU = null;
+      if (!pendingSettingsReloadFromIdb_ACU && !settingsReloadAfterBridgeScheduled_ACU) {
+          setSettingsDeferredLoadPending_ACU(false);
+      }
+
+      // [交火模式配置] 权威配置存放在 globalMeta.vectorMemoryConfigGlobal（跨 profile 全局）。
+      // settings_ACU.vectorMemoryConfig 只保留为运行时投影，兼容旧调用方。
+      const hadPersistedVectorConfig = !!(
+          globalMeta_ACU.vectorMemoryConfigGlobal
+          && typeof globalMeta_ACU.vectorMemoryConfigGlobal === 'object'
+          && !Array.isArray(globalMeta_ACU.vectorMemoryConfigGlobal)
+      );
+      let migratedVectorFromUserSettings = false;
+      if (!hadPersistedVectorConfig) {
+          let bestSource: any = null;
+          if (hasPersistedProfileSettings) {
+              if (settings_ACU.vectorMemoryConfig && typeof settings_ACU.vectorMemoryConfig === 'object' && !Array.isArray(settings_ACU.vectorMemoryConfig)) {
+                  bestSource = settings_ACU.vectorMemoryConfig;
+              }
+              const charSettings = settings_ACU.characterSettings;
+              if (!bestSource && charSettings && typeof charSettings === 'object') {
+                  for (const charId of Object.keys(charSettings)) {
+                      const vm = charSettings[charId]?.worldbookConfig?.vectorMemory;
+                      if (vm && typeof vm === 'object' && !Array.isArray(vm)) {
+                          // 优先选择 enabled=true 的配置
+                          if (vm.enabled === true) {
+                              bestSource = vm;
+                              break;
+                          }
+                          // 其次选择第一个非空配置
+                          if (!bestSource) {
+                              bestSource = vm;
+                          }
+                      }
+                  }
+              }
+          }
+          globalMeta_ACU.vectorMemoryConfigGlobal = bestSource
+              ? JSON.parse(JSON.stringify(bestSource))
+              : JSON.parse(JSON.stringify(defaultVectorMemoryConfig_ACU));
+          if (bestSource) {
+              migratedVectorFromUserSettings = true;
+              if (canPersistGlobalMetaDuringLoad) {
+                  shouldPersistGlobalMetaAfterLoad_ACU = true;
+              }
+          }
+          logDebug_ACU(bestSource
+              ? '[交火模式配置] 已从旧 profile/角色配置迁移到全局 globalMeta.vectorMemoryConfigGlobal'
+              : '[交火模式配置] 已在内存中初始化默认 globalMeta.vectorMemoryConfigGlobal（加载期不自动写回）');
+      }
+      settings_ACU.vectorMemoryConfig = globalMeta_ACU.vectorMemoryConfigGlobal;
+      const canPersistVectorConfigDuringLoad = canPersistGlobalMetaDuringLoad
+          && (hadPersistedVectorConfig || migratedVectorFromUserSettings);
+
+      // [交火模式] 一次性补齐默认归档/召回/关键词提示词参数。
+      // 只能补缺失字段，绝不能在版本刷新时覆盖用户已经填写的模型、API、召回参数或提示词。
+      // 注意：vectorMemoryConfigGlobal 属于 globalMeta，迁移只标记 globalMeta 落盘，绝不顺带写回缺失的 profile 设置。
+      if (globalMeta_ACU.vectorMemoryConfigGlobal && typeof globalMeta_ACU.vectorMemoryConfigGlobal === 'object' && !Array.isArray(globalMeta_ACU.vectorMemoryConfigGlobal)) {
+          const vectorConfig = globalMeta_ACU.vectorMemoryConfigGlobal as any;
+          const cloneDefaultValue_ACU = (value: any) => JSON.parse(JSON.stringify(value));
+          const markVectorGlobalMetaDirty_ACU = () => {
+              if (canPersistVectorConfigDuringLoad) {
+                  shouldPersistGlobalMetaAfterLoad_ACU = true;
+              }
+          };
+          const fillMissing_ACU = (key: string, value: any) => {
+              if (typeof vectorConfig[key] === 'undefined' || vectorConfig[key] === null || vectorConfig[key] === '') {
+                  vectorConfig[key] = cloneDefaultValue_ACU(value);
+                  markVectorGlobalMetaDirty_ACU();
+              }
+          };
+          // Rollout 闸门迁移：默认值已切换到 true。
+          // 1) 缺字段的用户由 fillMissing 补为 true。
+          // 2) 独立的 SUMMARY_INDEX_V2_WRITER_FORCE_ENABLE_VERSION marker 用于一次性强制反转
+          //    此前显式保存过 false 的用户；marker 写入后用户手动再关会被永久保留。
+          fillMissing_ACU('summaryIndexV2WriteEnabled', (defaultVectorMemoryConfig_ACU as any).summaryIndexV2WriteEnabled === true);
+          if (vectorConfig.summaryIndexV2WriteForceEnableVersion !== SUMMARY_INDEX_V2_WRITER_FORCE_ENABLE_VERSION_ACU) {
+              if (vectorConfig.summaryIndexV2WriteEnabled !== true) {
+                  vectorConfig.summaryIndexV2WriteEnabled = true;
+                  markVectorGlobalMetaDirty_ACU();
+                  logDebug_ACU(`[交火模式配置] 一次性强制开启 V2 writer: ${SUMMARY_INDEX_V2_WRITER_FORCE_ENABLE_VERSION_ACU}`);
+              }
+              vectorConfig.summaryIndexV2WriteForceEnableVersion = SUMMARY_INDEX_V2_WRITER_FORCE_ENABLE_VERSION_ACU;
+              markVectorGlobalMetaDirty_ACU();
+          }
+          fillMissing_ACU('summaryIndexV2WriteScopeAllowlist', (defaultVectorMemoryConfig_ACU as any).summaryIndexV2WriteScopeAllowlist || []);
+          // P4 内容寻址 pack 写入：默认关闭。**不加**强制开启 marker（V2 writer 曾用一次性强制反转，
+          // 但 pack 写入属于灰度能力，只允许显式开启，绝不自动打开）。
+          fillMissing_ACU('summaryIndexContentPackWriteEnabled', (defaultVectorMemoryConfig_ACU as any).summaryIndexContentPackWriteEnabled === true);
+          fillMissing_ACU('summaryIndexContentPackWriteScopeAllowlist', (defaultVectorMemoryConfig_ACU as any).summaryIndexContentPackWriteScopeAllowlist || []);
+          if (vectorConfig.defaultsRefreshVersion !== VECTOR_MEMORY_DEFAULTS_REFRESH_VERSION_ACU) {
+              const fillMissingPromptGroup_ACU = (key: string, value: any[]) => {
+                  if (!Array.isArray(vectorConfig[key]) || vectorConfig[key].length === 0) {
+                      vectorConfig[key] = cloneDefaultValue_ACU(value || []);
+                      markVectorGlobalMetaDirty_ACU();
+                  }
+              };
+              const fillMissingOrLegacyDefault_ACU = (key: string, value: any, legacyValues: any[]) => {
+                  const currentValue = vectorConfig[key];
+                  const isMissing = typeof currentValue === 'undefined' || currentValue === null || currentValue === '';
+                  const isLegacyDefault = legacyValues.some((legacyValue) => currentValue === legacyValue);
+                  if (isMissing || isLegacyDefault) {
+                      vectorConfig[key] = cloneDefaultValue_ACU(value);
+                      markVectorGlobalMetaDirty_ACU();
+                  }
+              };
+
+              fillMissing_ACU('archiveTriggerCount', defaultVectorMemoryConfig_ACU.archiveTriggerCount);
+              fillMissing_ACU('archiveBatchSize', defaultVectorMemoryConfig_ACU.archiveBatchSize);
+              fillMissing_ACU('archiveMaxConcurrency', defaultVectorMemoryConfig_ACU.archiveMaxConcurrency);
+              // 每请求行数、字符预算和在飞请求数共同限定 embedding 成本。
+              fillMissing_ACU('summaryIndexArchiveMaxConcurrency', (defaultVectorMemoryConfig_ACU as any).summaryIndexArchiveMaxConcurrency || 30);
+              fillMissing_ACU('summaryIndexArchiveMaxInputChars', (defaultVectorMemoryConfig_ACU as any).summaryIndexArchiveMaxInputChars || 24000);
+              fillMissing_ACU('summaryIndexArchiveEmbeddingConcurrency', (defaultVectorMemoryConfig_ACU as any).summaryIndexArchiveEmbeddingConcurrency || 3);
+              // [spv3.5.21] 一次性覆盖：topK / recallCandidateLimit / summaryIndexKeywordMinRows 强制更新到新默认值
+              const forceOverride_ACU = (key: string, newValue: any, legacyValues: any[]) => {
+                  const current = vectorConfig[key];
+                  const isLegacy = legacyValues.some((v) => current === v);
+                  if (isLegacy) {
+                      vectorConfig[key] = cloneDefaultValue_ACU(newValue);
+                      markVectorGlobalMetaDirty_ACU();
+                  }
+              };
+              fillMissingOrLegacyDefault_ACU('topK', defaultVectorMemoryConfig_ACU.topK, [10, 100]);
+              forceOverride_ACU('topK', defaultVectorMemoryConfig_ACU.topK, [100]);
+              fillMissingOrLegacyDefault_ACU('minScore', defaultVectorMemoryConfig_ACU.minScore, [0.4, 0.6]);
+              fillMissingOrLegacyDefault_ACU('recallCandidateLimit', defaultVectorMemoryConfig_ACU.recallCandidateLimit, [100]);
+              forceOverride_ACU('recallCandidateLimit', defaultVectorMemoryConfig_ACU.recallCandidateLimit, [100, 500]);
+              fillMissingOrLegacyDefault_ACU('summaryIndexKeywordMinRows', (defaultVectorMemoryConfig_ACU as any).summaryIndexKeywordMinRows, [100]);
+              forceOverride_ACU('summaryIndexKeywordMinRows', (defaultVectorMemoryConfig_ACU as any).summaryIndexKeywordMinRows, [100]);
+              fillMissing_ACU('recentFixedInjectCount', (defaultVectorMemoryConfig_ACU as any).recentFixedInjectCount || 50);
+              fillMissing_ACU('summaryIndexRollingDeltaEnabled', (defaultVectorMemoryConfig_ACU as any).summaryIndexRollingDeltaEnabled === true);
+              fillMissing_ACU('summaryIndexRollingDeltaFoldThreshold', (defaultVectorMemoryConfig_ACU as any).summaryIndexRollingDeltaFoldThreshold || 15);
+              fillMissing_ACU('hybridRetrievalEnabled', (defaultVectorMemoryConfig_ACU as any).hybridRetrievalEnabled !== false);
+              fillMissing_ACU('bm25CandidateLimit', (defaultVectorMemoryConfig_ACU as any).bm25CandidateLimit || defaultVectorMemoryConfig_ACU.recallCandidateLimit || 1000);
+              fillMissing_ACU('rrfK', (defaultVectorMemoryConfig_ACU as any).rrfK || 60);
+              fillMissingPromptGroup_ACU('summaryPromptGroup', defaultVectorMemoryConfig_ACU.summaryPromptGroup || []);
+              // [spv3.6.3] 关键词提示词：版本变更时无条件覆盖为最新默认值
+              // 不做签名匹配——签名匹配在用户微调过提示词后必然失效，导致覆盖永远不触发
+              vectorConfig.keywordPromptGroup = cloneDefaultValue_ACU(defaultVectorMemoryConfig_ACU.keywordPromptGroup || []);
+              markVectorGlobalMetaDirty_ACU();
+              logDebug_ACU('[交火模式配置] 已一次性覆盖关键词生成提示词为最新默认版本');
+              fillMissing_ACU('keywordGenerationMaxAttempts', (defaultVectorMemoryConfig_ACU as any).keywordGenerationMaxAttempts || 3);
+              vectorConfig.defaultsRefreshVersion = VECTOR_MEMORY_DEFAULTS_REFRESH_VERSION_ACU;
+              markVectorGlobalMetaDirty_ACU();
+              logDebug_ACU(`[交火模式配置] 已补齐缺失默认参数并记录版本: ${VECTOR_MEMORY_DEFAULTS_REFRESH_VERSION_ACU}`);
+          }
+          // [spv9.2] 源文本升级：embedding/BM25 改用"概览 + 纪要正文"。独立 marker，
+          // 不复用 defaultsRefreshVersion——那条分支会无条件覆盖关键词提示词，不能因 minScore 迁移误触发。
+          fillMissing_ACU('keywordGenerationEnabled', (defaultVectorMemoryConfig_ACU as any).keywordGenerationEnabled !== false);
+          fillMissing_ACU('rerankBatchSize', (defaultVectorMemoryConfig_ACU as any).rerankBatchSize || 300);
+          fillMissing_ACU('summaryIndexChunkChronicleBySentence', (defaultVectorMemoryConfig_ACU as any).summaryIndexChunkChronicleBySentence === true);
+          if (vectorConfig.sourceTextUpgradeVersion !== VECTOR_MEMORY_SOURCE_TEXT_UPGRADE_VERSION_ACU) {
+              const currentMinScore = Number(vectorConfig.minScore);
+              const isLegacyDefault = !Number.isFinite(currentMinScore)
+                  || VECTOR_MEMORY_LEGACY_MIN_SCORE_DEFAULTS_ACU.some((legacy) => Math.abs(currentMinScore - legacy) < 1e-9);
+              if (isLegacyDefault) {
+                  vectorConfig.minScore = defaultVectorMemoryConfig_ACU.minScore;
+                  logDebug_ACU(`[交火模式配置] 源文本升级：minScore 从旧默认值迁移为 ${defaultVectorMemoryConfig_ACU.minScore}`);
+              }
+              vectorConfig.sourceTextUpgradeVersion = VECTOR_MEMORY_SOURCE_TEXT_UPGRADE_VERSION_ACU;
+              markVectorGlobalMetaDirty_ACU();
+          }
+          // [spv9.2] 召回参数一次性强制覆盖为新默认值：源文本升级后旧的阈值/TopK/候选上限/固定写入
+          // 已不适配。只覆盖 VECTOR_MEMORY_RECALL_PARAM_KEYS_ACU 列出的召回参数；
+          // API 地址、密钥、模型名、提示词、命名空间一律不动。marker 写入后用户再改会被永久保留。
+          if (vectorConfig.recallParamsForceOverrideVersion !== VECTOR_MEMORY_RECALL_PARAMS_FORCE_OVERRIDE_VERSION_ACU) {
+              const changed: string[] = [];
+              for (const key of VECTOR_MEMORY_RECALL_PARAM_KEYS_ACU) {
+                  const nextValue = (defaultVectorMemoryConfig_ACU as any)[key];
+                  if (typeof nextValue === 'undefined') continue;
+                  if (vectorConfig[key] !== nextValue) {
+                      vectorConfig[key] = cloneDefaultValue_ACU(nextValue);
+                      changed.push(`${key}=${String(nextValue)}`);
+                  }
+              }
+              vectorConfig.recallParamsForceOverrideVersion = VECTOR_MEMORY_RECALL_PARAMS_FORCE_OVERRIDE_VERSION_ACU;
+              markVectorGlobalMetaDirty_ACU();
+              logDebug_ACU(`[交火模式配置] 已一次性覆盖召回参数为 spv9.2 默认值${changed.length ? `：${changed.join(', ')}` : '（无变化）'}`);
+          }
+          if (vectorConfig.keywordPromptForceDefaultVersion !== USER_PREFILL_VECTOR_FORCE_DEFAULT_VERSION_ACU) {
+              const previousGroup = vectorConfig.keywordPromptGroup;
+              const previousVersion = vectorConfig.keywordPromptForceDefaultVersion;
+              try {
+                  vectorConfig.keywordPromptGroup = cloneDefaultValue_ACU(defaultVectorMemoryConfig_ACU.keywordPromptGroup);
+                  vectorConfig.keywordPromptForceDefaultVersion = USER_PREFILL_VECTOR_FORCE_DEFAULT_VERSION_ACU;
+                  if (canPersistVectorConfigDuringLoad && !saveGlobalMeta_ACU()) throw new Error('全局元数据保存失败');
+              } catch (error) {
+                  vectorConfig.keywordPromptGroup = previousGroup;
+                  vectorConfig.keywordPromptForceDefaultVersion = previousVersion;
+                  logWarn_ACU('[交火关键词提示词] 一次性覆盖未保存，下一次加载重试:', error);
+              }
+          }
+          // [创作身份声明] 交火关键词与远记忆总结提示词：只替换仍是声明前默认原文的段，用户改写保留。
+          if (vectorConfig.creativeIdentityPromptUpgradeVersion !== CREATIVE_IDENTITY_PROMPT_UPGRADE_VERSION_ACU) {
+              const previousKeywordGroup = vectorConfig.keywordPromptGroup;
+              const previousSummaryGroup = vectorConfig.summaryPromptGroup;
+              const previousIdentityVersion = vectorConfig.creativeIdentityPromptUpgradeVersion;
+              try {
+                  applyCreativeIdentityVectorUpgrade_ACU(vectorConfig);
+                  vectorConfig.creativeIdentityPromptUpgradeVersion = CREATIVE_IDENTITY_PROMPT_UPGRADE_VERSION_ACU;
+                  if (canPersistVectorConfigDuringLoad && !saveGlobalMeta_ACU()) throw new Error('全局元数据保存失败');
+              } catch (error) {
+                  vectorConfig.keywordPromptGroup = previousKeywordGroup;
+                  vectorConfig.summaryPromptGroup = previousSummaryGroup;
+                  vectorConfig.creativeIdentityPromptUpgradeVersion = previousIdentityVersion;
+                  logWarn_ACU('[创作身份声明] 交火提示词升级未保存，下一次加载重试:', error);
+              }
+          }
+          if (vectorConfig.contentSafetyPromptForceDefaultVersion !== CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU) {
+              const keys = ['keywordPromptGroup', 'summaryPromptGroup', 'contentSafetyPromptBackup', 'contentSafetyPromptForceDefaultVersion'] as const;
+              const previous = keys.map(key => ({ key, had: Object.prototype.hasOwnProperty.call(vectorConfig, key), value: vectorConfig[key] }));
+              try {
+                  vectorConfig.contentSafetyPromptBackup ??= JSON.stringify({
+                      keywordPromptGroup: vectorConfig.keywordPromptGroup,
+                      summaryPromptGroup: vectorConfig.summaryPromptGroup,
+                  });
+                  vectorConfig.keywordPromptGroup = cloneDefaultValue_ACU(defaultVectorMemoryConfig_ACU.keywordPromptGroup);
+                  vectorConfig.summaryPromptGroup = cloneDefaultValue_ACU(defaultVectorMemoryConfig_ACU.summaryPromptGroup);
+                  vectorConfig.contentSafetyPromptForceDefaultVersion = CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU;
+                  if (canPersistVectorConfigDuringLoad && !saveGlobalMeta_ACU()) throw new Error('全局元数据保存失败');
+              } catch (error) {
+                  for (const item of previous) {
+                      if (item.had) vectorConfig[item.key] = item.value;
+                      else delete vectorConfig[item.key];
+                  }
+                  logWarn_ACU('[内容声明] 交火默认提示词更新未保存，下一次加载重试:', error);
+              }
+          }
+          // [T17] 交火关键词提示词无损平滑升级：仅当当前内容精确命中 1.4.7 历史默认快照时才刷新，用户自定义 100% 保留。
+          if (vectorConfig.keywordPromptRefactorVersion !== VECTOR_MEMORY_KEYWORD_PROMPT_REFACTOR_VERSION_ACU) {
+              const previousGroup = vectorConfig.keywordPromptGroup;
+              const previousVersion = vectorConfig.keywordPromptRefactorVersion;
+              const hadVersion = Object.prototype.hasOwnProperty.call(vectorConfig, 'keywordPromptRefactorVersion');
+              try {
+                  if (matchesAnyPromptGroup_ACU(vectorConfig.keywordPromptGroup, LEGACY_VECTOR_KEYWORD_PROMPT_GROUPS_V147_ACU)) {
+                      vectorConfig.keywordPromptGroup = cloneDefaultValue_ACU(defaultVectorMemoryConfig_ACU.keywordPromptGroup);
+                      logDebug_ACU(`[交火关键词提示词] 已平滑升级未改动的旧默认提示词: ${VECTOR_MEMORY_KEYWORD_PROMPT_REFACTOR_VERSION_ACU}`);
+                  }
+                  vectorConfig.keywordPromptRefactorVersion = VECTOR_MEMORY_KEYWORD_PROMPT_REFACTOR_VERSION_ACU;
+                  if (canPersistVectorConfigDuringLoad && !saveGlobalMeta_ACU()) throw new Error('全局元数据保存失败');
+              } catch (error) {
+                  vectorConfig.keywordPromptGroup = previousGroup;
+                  if (hadVersion) vectorConfig.keywordPromptRefactorVersion = previousVersion;
+                  else delete vectorConfig.keywordPromptRefactorVersion;
+                  logWarn_ACU('[交火关键词提示词] 平滑升级未保存，下一次加载重试:', error);
+              }
+          }
+      }
+
+      settings_ACU.vectorMemoryConfig = globalMeta_ACU.vectorMemoryConfigGlobal;
+
+      settingsStorageReadyForSave_ACU = true;
+      const loadSave = { requested: false };
+      loadSaveDeferral_ACU = loadSave;
+      try {
+          forceApiPromptPostProcessingOnce_ACU();
+          refreshDefaultTableTemplateOnce_ACU(activeCode, { allowPersistTemplate: canPersistGlobalMetaDuringLoad });
+          forceDefaultTableFillPromptsOnce_ACU();
+          upgradeTableFillToolPromptOnce_ACU();
+          degradeTableFillToolPromptOnce_ACU();
+          forceUserPrefillProfilePromptsOnce_ACU();
+          forceDefaultTemplateAssistantPromptOnce_ACU();
+          forceDisableStreamingOnce_ACU();
+          upgradeCreativeIdentityPromptsOnce_ACU();
+          const upgradedPlotSettings = upgradeTimeRecallPrefill_ACU(settings_ACU.plotSettings);
+          if (upgradedPlotSettings) {
+              settings_ACU.plotSettings = upgradedPlotSettings;
+              if (canPersistProfileSettingsDuringLoad) {
+                  shouldPersistSettingsAfterLoad_ACU = true;
+              }
+          }
+          forceContentSafetyProfilePromptsOnce_ACU();
+          restoreContentSafetyPlotPresetsOnce_ACU();
+          backfillPresetContextToolTransportOnce_ACU();
+          upgradeDefaultPromptsRefactorOnce_ACU();
+      } finally {
+          loadSaveDeferral_ACU = null;
+      }
+
+      if (!Number.isFinite(settings_ACU.maxConcurrentGroups) || settings_ACU.maxConcurrentGroups < 1) {
+          settings_ACU.maxConcurrentGroups = 1;
+      }
+
+      // [API 绑定 reconcile] 存储重载后把当前聊天绑定重新投影到 apiMode/apiConfig/tavernProfile。
+      // 覆盖三条路径：CHAT_CHANGED（resetScriptStateForNewChat）、profile 切换（switchIsolationProfile）、
+      // IDB 延迟重载（scheduleSettingsReloadAfterIdbReady 内部重入 loadSettings）。
+      // 修复 A→B→A 后运行时仍使用 profile 最后保存配置的缺陷（主计划 §4.1）。
+      const bound = reconcileApiBindingForCurrentChat_ACU();
+      if (bound.applied) {
+          logDebug_ACU(`[API绑定] 已把当前聊天绑定投影到运行配置: ${bound.presetName}`);
+      }
+
+      // ── 阶段 6：按范围持久化既有数据迁移（绝不在缺失/恢复态写回默认值） ──
+      if (canPersistProfileSettingsDuringLoad && (shouldPersistSettingsAfterLoad_ACU || loadSave.requested || bound.applied)) {
+          const saved = saveSettings_ACU();
+          if (saved.saved) logDebug_ACU(`[设置加载] 已统一保存加载期补齐与一次性升级，交火配置版本: ${VECTOR_MEMORY_DEFAULTS_REFRESH_VERSION_ACU}`);
+          else logWarn_ACU('[设置加载] 加载期补齐与一次性升级未保存，下一次加载重试:', saved.error || saved.warning);
+      } else if (canPersistGlobalMetaDuringLoad && shouldPersistGlobalMetaAfterLoad_ACU) {
+          if (!saveGlobalMeta_ACU()) {
+              logWarn_ACU('[设置加载] 加载期全局元数据迁移未保存，下一次加载重试。');
+          }
+      }
+
+      // 登记本轮加载基线；若存在缺失回落默认值，首次写入酒馆设置前须先向服务器核对。
+      recordSettingsLoadBaseline_ACU({
+          store,
+          backend: loadBackend,
+          activeCode,
+          globalMetaMissing: !hasPersistedGlobalMeta,
+          profileSettingsMissing: !hasPersistedProfileSettings,
+          profileTemplateMissing,
+      });
+      setSettingsStorageReadyForSave_ACU(true);
+
+      logDebug_ACU('Settings loaded:', settings_ACU);
+      // 静默模式与桌宠开关/位置随设置加载而变，通知气泡与桌宠重读。
+      notifyNoticeSettingsChanged_ACU();
+  }
+
+  // loadSettingsAndRefreshUI_ACU 已搬到 presentation/components/settings-ui-helpers.ts
+
+
+export   function loadTemplateFromStorage_ACU(
+      codeOverride: any = null,
+      options: { allowPersistMigration?: boolean } = {},
+  ): { loaded: 'persisted' | 'default' | 'corrupt_fallback'; changed: boolean } {
+      const code = normalizeIsolationCode_ACU(
+          (codeOverride !== null && typeof codeOverride !== 'undefined')
+              ? codeOverride
+              : (settings_ACU?.dataIsolationCode || globalMeta_ACU?.activeIsolationCode || ''),
+      );
+
+      // 严格只读读取与校验：
+      // - 存储层读取失败（read_failed）保留结构化错误向上抛出；
+      // - 模板内容损坏（corrupt）记录读取失败状态并暂用内存默认模板，禁止写回覆盖原模板。
+      let readResult: ReturnType<typeof readAndValidateProfileTemplate_ACU>;
+      try {
+          readResult = readAndValidateProfileTemplate_ACU(code);
+      } catch (error) {
+          if (error instanceof ConfigStorageReadError_ACU && error.reason === 'corrupt') {
+              markProfileTemplateReadFailed_ACU(code);
+              logError_ACU(`[Profile] 模板内容损坏（code=${code || '(default)'}），已暂用默认模板且保留原模板不写回:`, error);
+              notify_ACU('warning', TEMPLATE_CORRUPT_NOTICE_TEXT_ACU, { title: '表格模板' });
+              _set_TABLE_TEMPLATE_ACU(buildInMemoryDefaultTemplate_ACU());
+              return { loaded: 'corrupt_fallback', changed: false };
+          }
+          throw error;
+      }
+
+      if (readResult.status === 'present') {
+          clearProfileTemplateReadFailed_ACU(code);
+          const normalizedTemplate = normalizeLoadedTemplateObject_ACU(readResult.parsed);
+          _set_TABLE_TEMPLATE_ACU(normalizedTemplate);
+          const changed = normalizedTemplate !== readResult.raw;
+          if (changed && options.allowPersistMigration !== false) {
+              writeProfileTemplateToStorage_ACU(code, normalizedTemplate);
+          }
+          logDebug_ACU(`[Profile] Template loaded for code: ${code || '(default)'}`);
+          return { loaded: 'persisted', changed };
+      }
+
+      // 存储中无模板：仅在内存构建默认模板，加载期绝不写回默认值。
+      clearProfileTemplateReadFailed_ACU(code);
+      _set_TABLE_TEMPLATE_ACU(buildInMemoryDefaultTemplate_ACU());
+      logDebug_ACU(`[Profile] No stored template found, using in-memory default without persisting for code: ${code || '(default)'}`);
+      return { loaded: 'default', changed: false };
+  }
+
+
+const TEMPLATE_PROMPT_TEXT_FIELDS_ACU = ['note', 'initNode', 'insertNode', 'updateNode', 'deleteNode'] as const;
+
+function parseTemplateObjectForDefaultMatch_ACU(templateStr: unknown): Record<string, any> | null {
+      if (!templateStr) return null;
+      try {
+          const first = typeof templateStr === 'string' ? JSON.parse(templateStr) : templateStr;
+          const obj = typeof first === 'string' ? JSON.parse(first) : first;
+          return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+      } catch {
+          return null;
+      }
+  }
+
+function buildTemplatePromptFingerprintMap_ACU(
+      sheets: Array<{ name?: unknown; headers?: unknown; content?: unknown; sourceData?: Record<string, unknown> }>,
+  ): Map<string, string> {
+      const map = new Map<string, string>();
+      for (const sheet of sheets) {
+          const headers = Array.isArray(sheet?.headers)
+              ? sheet.headers
+              : (Array.isArray((sheet?.content as any)?.[0]) ? (sheet.content as any)[0] : null);
+          if (!sheet?.name || !headers) continue;
+          const sd = sheet.sourceData && typeof sheet.sourceData === 'object' ? sheet.sourceData : {};
+          const textFingerprint = JSON.stringify(
+              TEMPLATE_PROMPT_TEXT_FIELDS_ACU.map((field) => normalizePromptLineEndings_ACU((sd as any)[field])),
+          );
+          map.set(`${String(sheet.name)}::${JSON.stringify(headers)}`, textFingerprint);
+      }
+      return map;
+  }
+
+function mapsEqual_ACU(left: Map<string, string>, right: Map<string, string>): boolean {
+      if (left.size === 0 || left.size !== right.size) return false;
+      for (const [key, value] of left.entries()) {
+          if (right.get(key) !== value) return false;
+      }
+      return true;
+  }
+
+/**
+ * 严格判定持久化模板是否为「从未修改过文案与结构的默认模板」：
+ * 既要求表名与列头匹配，也要求每张表的 note/initNode/insertNode/updateNode/deleteNode
+ * 精确匹配当前默认或 1.4.7 历史默认快照之一；用户改写任意一句即返回 false 并 100% 保留。
+ */
+function isUnmodifiedDefaultTableTemplate_ACU(existingTemplate: string): boolean {
+      if (!isDefaultTableTemplateCandidate_ACU(existingTemplate)) return false;
+      const existingObj = parseTemplateObjectForDefaultMatch_ACU(existingTemplate);
+      if (!existingObj) return false;
+      const existingSheets = Object.keys(existingObj)
+          .filter((key) => key.startsWith('sheet_'))
+          .map((key) => existingObj[key]);
+      const existingMap = buildTemplatePromptFingerprintMap_ACU(existingSheets);
+      if (existingMap.size === 0) return false;
+
+      const referenceMaps: Map<string, string>[] = [];
+      for (const candidateStr of [DEFAULT_TABLE_TEMPLATE_ACU, ORIGINAL_DEFAULT_TABLE_TEMPLATE_ACU]) {
+          const parsed = parseTemplateObjectForDefaultMatch_ACU(candidateStr);
+          if (!parsed) continue;
+          const sheets = Object.keys(parsed)
+              .filter((key) => key.startsWith('sheet_'))
+              .map((key) => parsed[key]);
+          const map = buildTemplatePromptFingerprintMap_ACU(sheets);
+          if (map.size > 0) referenceMaps.push(map);
+      }
+      if (Array.isArray(LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ACU)) {
+          for (const snapshotSheets of LEGACY_TABLE_TEMPLATE_SNAPSHOTS_V147_ACU as any[]) {
+              if (!Array.isArray(snapshotSheets)) continue;
+              const map = buildTemplatePromptFingerprintMap_ACU(snapshotSheets);
+              if (map.size > 0) referenceMaps.push(map);
+          }
+      }
+      return referenceMaps.some((refMap) => mapsEqual_ACU(existingMap, refMap));
+  }
+
+function refreshDefaultTableTemplateOnce_ACU(
+      activeCode: string,
+      options: { allowPersistTemplate?: boolean } = {},
+  ) {
+      try {
+          if (!settings_ACU || typeof settings_ACU !== 'object') return;
+          if (settings_ACU.tableTemplateDefaultsRefreshVersion === TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU) return;
+
+          const currentPresetName = normalizeTemplatePresetSelectionValue_ACU(settings_ACU.currentTemplatePresetName || '');
+          if (currentPresetName) {
+              settings_ACU.tableTemplateDefaultsRefreshVersion = TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU;
+              saveSettingsOrDefer_ACU();
+              logDebug_ACU(`[模板默认值] 当前全局模板使用命名预设，跳过默认模板刷新并记录版本: ${TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU}`);
+              return;
+          }
+
+          const code = normalizeIsolationCode_ACU(activeCode || settings_ACU.dataIsolationCode || globalMeta_ACU?.activeIsolationCode || '');
+          if (isProfileTemplateReadFailed_ACU(code)) {
+              logWarn_ACU(`[模板默认值] 当前 profile (${code || '(default)'}) 模板读取失败，已跳过默认模板刷新并保留原模板。`);
+              return;
+          }
+          const existingTemplate = readProfileTemplateFromStorage_ACU(code);
+          const defaultSnapshot = getDefaultTemplateSnapshot_ACU();
+          if (!defaultSnapshot?.templateStr) {
+              logWarn_ACU('[模板默认值] 默认表格模板快照无效，跳过一次性刷新。');
+              return;
+          }
+
+          if (!existingTemplate || !existingTemplate.trim()) {
+              // 缺失模板只更新内存版本标记，绝不在加载期把默认模板写回存储。
+              settings_ACU.tableTemplateDefaultsRefreshVersion = TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU;
+              saveSettingsOrDefer_ACU();
+              logDebug_ACU(`[模板默认值] 当前 profile 尚无持久化模板，跳过写回并记录版本: ${TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU}`);
+              return;
+          }
+
+          if (!isUnmodifiedDefaultTableTemplate_ACU(existingTemplate)) {
+              settings_ACU.tableTemplateDefaultsRefreshVersion = TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU;
+              saveSettingsOrDefer_ACU();
+              logDebug_ACU(`[模板默认值] 当前 profile 已有用户自定义模板，保留并记录版本: ${TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU}`);
+              return;
+          }
+
+          _set_TABLE_TEMPLATE_ACU(defaultSnapshot.templateStr);
+          if (options.allowPersistTemplate !== false) {
+              writeProfileTemplateToStorage_ACU(code, defaultSnapshot.templateStr);
+          }
+          settings_ACU.tableTemplateDefaultsRefreshVersion = TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[模板默认值] 已平滑刷新未改动的默认表格模板: ${TABLE_TEMPLATE_DEFAULTS_REFRESH_VERSION_ACU}`);
+      } catch (error) {
+          logWarn_ACU('[模板默认值] 默认表格模板一次性刷新失败:', error);
+      }
+  }
+
+/**
+ * [spv8.9.2] 一次性强制恢复全部填表提示词为当前版本默认值。
+ * marker 写入后不再执行，用户后续仍可正常自定义。
+ */
+function forceDefaultTableFillPromptsOnce_ACU() {
+      try {
+          if (!settings_ACU || typeof settings_ACU !== 'object') return;
+          if (settings_ACU.tableFillPromptForceDefaultVersion === TABLE_FILL_PROMPT_FORCE_DEFAULT_VERSION_ACU) return;
+
+          settings_ACU.charCardPrompt = cloneDefaultValue_ACU(
+              settings_ACU.storageMode === 'sqlite' ? DEFAULT_CHAR_CARD_PROMPT_SQL_ACU : DEFAULT_CHAR_CARD_PROMPT_ACU,
+          );
+          settings_ACU.tableFillPromptForceDefaultVersion = TABLE_FILL_PROMPT_FORCE_DEFAULT_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[填表提示词] 已一次性强制恢复默认提示词并记录版本: ${TABLE_FILL_PROMPT_FORCE_DEFAULT_VERSION_ACU}`);
+      } catch (error) {
+          logWarn_ACU('[填表提示词] 一次性强制恢复默认提示词失败:', error);
+      }
+  }
+
+/**
+ * [spv9.4] 填表默认提示词工具化（table_edit / table_sql）的一次性升级。
+ * 仅当 charCardPrompt 主段（mainSlot A / isMain）正文与任一历史原生或 SQL 默认逐字相同时，
+ * 替换为对应的新默认主段；用户改写过的主段与其余段、段元数据原样保留。
+ * 保存失败时回滚内存且不写 marker，下次加载重试。
+ */
+function upgradeTableFillToolPromptOnce_ACU() {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.tableFillToolPromptUpgradeVersion === TABLE_FILL_TOOL_PROMPT_UPGRADE_VERSION_ACU) return;
+      const previousPrompt = settings_ACU.charCardPrompt;
+      const previousVersion = settings_ACU.tableFillToolPromptUpgradeVersion;
+      try {
+          if (Array.isArray(previousPrompt)) {
+              const findMain = (segments: any[]) => segments.find((segment: any) => segment
+                  && (String(segment.mainSlot || '').toUpperCase() === 'A' || segment.isMain));
+              const main = findMain(previousPrompt);
+              const content = typeof main?.content === 'string' ? main.content : null;
+              const history = TABLE_FILL_MAIN_PROMPT_HISTORY_ACU as { native: readonly string[]; sql: readonly string[] };
+              const target = content !== null && history.native.includes(content)
+                  ? DEFAULT_CHAR_CARD_PROMPT_ACU
+                  : content !== null && history.sql.includes(content)
+                      ? DEFAULT_CHAR_CARD_PROMPT_SQL_ACU
+                      : null;
+              const targetContent = target ? findMain(target as any[])?.content : null;
+              if (typeof targetContent === 'string' && targetContent !== content) {
+                  settings_ACU.charCardPrompt = previousPrompt.map((segment: any) => (
+                      segment === main ? { ...segment, content: targetContent } : segment
+                  ));
+              }
+          }
+          settings_ACU.tableFillToolPromptUpgradeVersion = TABLE_FILL_TOOL_PROMPT_UPGRADE_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[填表提示词] 工具化默认提示词一次性升级完成: ${TABLE_FILL_TOOL_PROMPT_UPGRADE_VERSION_ACU}`);
+      } catch (error) {
+          settings_ACU.charCardPrompt = previousPrompt;
+          settings_ACU.tableFillToolPromptUpgradeVersion = previousVersion;
+          logWarn_ACU('[填表提示词] 工具化默认提示词升级未保存，下一次加载重试:', error);
+      }
+  }
+
+/**
+ * [spv9.7] 填表工具调用改为默认关闭后，把仍是「工具版默认主段」的填表提示词降级回正文 <tableEdit> 默认。
+ * 只替换与当前工具版默认逐字相同的主段（原生/SQL 两套都查），用户改写过的主段与其余段原样保留。
+ * 保存失败时回滚内存且不写 marker，下次加载重试。
+ */
+function degradeTableFillToolPromptOnce_ACU() {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.tableFillToolDefaultOffVersion === TABLE_FILL_TOOL_DEFAULT_OFF_VERSION_ACU) return;
+      const previousPrompt = settings_ACU.charCardPrompt;
+      const previousVersion = settings_ACU.tableFillToolDefaultOffVersion;
+      try {
+          if (Array.isArray(previousPrompt) && settings_ACU.tableFillNativeToolEnabled !== true) {
+              // charCardPrompt 里可能是原生或 SQL 任一套默认；两套依次过一遍，各自只替换逐字命中的主段。
+              settings_ACU.charCardPrompt = adaptTableFillPromptSegmentsToToolMode_ACU(
+                  adaptTableFillPromptSegmentsToToolMode_ACU(previousPrompt, false, false),
+                  true,
+                  false,
+              );
+          }
+          settings_ACU.tableFillToolDefaultOffVersion = TABLE_FILL_TOOL_DEFAULT_OFF_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[填表提示词] 工具调用默认关闭的提示词降级完成: ${TABLE_FILL_TOOL_DEFAULT_OFF_VERSION_ACU}`);
+      } catch (error) {
+          settings_ACU.charCardPrompt = previousPrompt;
+          settings_ACU.tableFillToolDefaultOffVersion = previousVersion;
+          logWarn_ACU('[填表提示词] 工具调用默认关闭的提示词降级未保存，下一次加载重试:', error);
+      }
+  }
+
+/**
+ * [spv9.6] 各默认提示词第一条身份句融入创作身份声明的一次性升级。
+ * 覆盖填表、剧情推进（含内置时间召回预设与前置控制 Agent 全局模板）、正文优化与合并纪要；
+ * 只替换与声明前默认段逐字相同的段，用户改写与段元数据原样保留。保存失败时回滚内存且不写 marker。
+ */
+function upgradeCreativeIdentityPromptsOnce_ACU() {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.creativeIdentityPromptUpgradeVersion === CREATIVE_IDENTITY_PROMPT_UPGRADE_VERSION_ACU) return;
+      const keys = ['charCardPrompt', 'plotSettings', 'contentOptimizationSettings', 'mergeSummaryPrompt'] as const;
+      const previous = keys.map(key => [key, (settings_ACU as any)[key]] as const);
+      const previousVersion = settings_ACU.creativeIdentityPromptUpgradeVersion;
+      try {
+          applyCreativeIdentityProfileUpgrade_ACU(settings_ACU as any);
+          settings_ACU.creativeIdentityPromptUpgradeVersion = CREATIVE_IDENTITY_PROMPT_UPGRADE_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[创作身份声明] 默认提示词一次性升级完成: ${CREATIVE_IDENTITY_PROMPT_UPGRADE_VERSION_ACU}`);
+      } catch (error) {
+          for (const [key, value] of previous) (settings_ACU as any)[key] = value;
+          settings_ACU.creativeIdentityPromptUpgradeVersion = previousVersion;
+          logWarn_ACU('[创作身份声明] 默认提示词升级未保存，下一次加载重试:', error);
+      }
+  }
+
+function forceContentSafetyProfilePromptsOnce_ACU(): void {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.contentSafetyPromptForceDefaultVersion === CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU) return;
+      const settings = settings_ACU as Record<string, any>;
+      const keys = [...CONTENT_SAFETY_PROFILE_PROMPT_KEYS_ACU, 'contentSafetyPromptBackup', 'contentSafetyPromptForceDefaultVersion'];
+      const previous = keys.map(key => ({ key, had: Object.prototype.hasOwnProperty.call(settings, key), value: settings[key] }));
+      try {
+          settings.contentSafetyPromptBackup ??= JSON.stringify(Object.fromEntries(
+              CONTENT_SAFETY_PROFILE_PROMPT_KEYS_ACU.map(key => [key, settings[key]]),
+          ));
+          applyContentSafetyProfileDefaults_ACU(settings);
+          settings.contentSafetyPromptForceDefaultVersion = CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU;
+          const saved = saveSettingsOrDefer_ACU();
+          if (!saved.saved) throw new Error(saved.error || saved.warning || '设置未保存');
+          logDebug_ACU(`[内容声明] 默认提示词一次性更新完成: ${CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU}`);
+      } catch (error) {
+          for (const item of previous) {
+              if (item.had) settings[item.key] = item.value;
+              else delete settings[item.key];
+          }
+          logWarn_ACU('[内容声明] 默认提示词更新未保存，下一次加载重试:', error);
+      }
+  }
+
+/**
+ * 1.3.1 内容声明迁移曾把剧情预设的自定义提示词组整组换成默认组，任务标签要求却保留原值，切换预设后验收必然失败。
+ * 迁移已完成且备份存在时，从备份恢复仍保持迁移结果的自定义组；之后改动过的组与内置默认组不变。
+ */
+function restoreContentSafetyPlotPresetsOnce_ACU(): void {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      const settings = settings_ACU as Record<string, any>;
+      const markerKey = 'contentSafetyPlotPresetRestoreVersion';
+      if (settings[markerKey] === CONTENT_SAFETY_PLOT_PRESET_RESTORE_VERSION_ACU) return;
+      if (settings.contentSafetyPromptForceDefaultVersion !== CONTENT_SAFETY_PROMPT_FORCE_DEFAULT_VERSION_ACU) return;
+      const currentPlot = settings.plotSettings;
+      if (!currentPlot || typeof currentPlot !== 'object' || typeof settings.contentSafetyPromptBackup !== 'string') {
+          logDebug_ACU('[内容声明] 无迁移备份，剧情预设提示词保持不变。');
+          return;
+      }
+      let backupPlot: unknown;
+      try {
+          backupPlot = JSON.parse(settings.contentSafetyPromptBackup)?.plotSettings;
+      } catch (error) {
+          logWarn_ACU('[内容声明] 迁移备份无法解析，剧情预设提示词未恢复:', error);
+          return;
+      }
+      if (!backupPlot || typeof backupPlot !== 'object' || Array.isArray(backupPlot)) {
+          logDebug_ACU('[内容声明] 迁移备份不含剧情设置，剧情预设提示词保持不变。');
+          return;
+      }
+      const markerHad = Object.prototype.hasOwnProperty.call(settings, markerKey);
+      const previousMarker = settings[markerKey];
+      const { plotSettings, restoredCount } = restoreCustomPlotPromptGroups_ACU(currentPlot, backupPlot as Record<string, any>);
+      settings[markerKey] = CONTENT_SAFETY_PLOT_PRESET_RESTORE_VERSION_ACU;
+      if (restoredCount === 0) return;
+      try {
+          settings.plotSettings = plotSettings;
+          const saved = saveSettingsOrDefer_ACU();
+          if (!saved.saved) throw new Error(saved.error || saved.warning || '设置未保存');
+          logDebug_ACU(`[内容声明] 已从迁移备份恢复 ${restoredCount} 组剧情预设提示词。`);
+      } catch (error) {
+          settings.plotSettings = currentPlot;
+          if (markerHad) settings[markerKey] = previousMarker;
+          else delete settings[markerKey];
+          logWarn_ACU('[内容声明] 剧情预设提示词恢复未保存，下一次加载重试:', error);
+      }
+  }
+
+function forceUserPrefillProfilePromptsOnce_ACU() {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.userPrefillProfileForceDefaultVersion === USER_PREFILL_PROFILE_FORCE_DEFAULT_VERSION_ACU) return;
+      const previous = {
+          charCardPrompt: settings_ACU.charCardPrompt,
+          plotSettings: settings_ACU.plotSettings,
+          version: settings_ACU.userPrefillProfileForceDefaultVersion,
+      };
+      try {
+          settings_ACU.charCardPrompt = cloneDefaultValue_ACU(
+              settings_ACU.storageMode === 'sqlite' ? DEFAULT_CHAR_CARD_PROMPT_SQL_ACU : DEFAULT_CHAR_CARD_PROMPT_ACU,
+          );
+          if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object') {
+              settings_ACU.plotSettings = cloneDefaultValue_ACU(DEFAULT_PLOT_SETTINGS_ACU);
+          }
+          settings_ACU.plotSettings = { ...settings_ACU.plotSettings, promptGroup: cloneDefaultValue_ACU(DEFAULT_PLOT_PROMPT_GROUP_ACU) };
+          settings_ACU.userPrefillProfileForceDefaultVersion = USER_PREFILL_PROFILE_FORCE_DEFAULT_VERSION_ACU;
+          const saved = saveSettingsOrDefer_ACU();
+          if (!saved.saved) throw new Error(saved.error || saved.warning || '设置未保存');
+          logDebug_ACU(`[提示词预填充] 已一次性覆盖 profile 默认组: ${USER_PREFILL_PROFILE_FORCE_DEFAULT_VERSION_ACU}`);
+      } catch (error) {
+          settings_ACU.charCardPrompt = previous.charCardPrompt;
+          settings_ACU.plotSettings = previous.plotSettings;
+          settings_ACU.userPrefillProfileForceDefaultVersion = previous.version;
+          logWarn_ACU('[提示词预填充] profile 覆盖未保存，下一次加载重试:', error);
+      }
+  }
+
+/**
+ * 一次性清除历史 AI 改表助手的自定义提示词，恢复内置伪 role 默认提示词。
+ * marker 按 profile 持久化；写入后不再执行，用户随后保存的自定义提示词必须保留。
+ */
+function forceDefaultTemplateAssistantPromptOnce_ACU() {
+      try {
+          if (!settings_ACU || typeof settings_ACU !== 'object') return;
+          if (settings_ACU.templateAssistantPromptForceDefaultVersion === TEMPLATE_ASSISTANT_PROMPT_FORCE_DEFAULT_VERSION_ACU) return;
+
+          // 空数组是既有运行时契约：buildTemplateAssistantMessages_ACU 回退到内置默认提示词。
+          settings_ACU.templateAssistantPromptSegments = [];
+          settings_ACU.templateAssistantPromptForceDefaultVersion = TEMPLATE_ASSISTANT_PROMPT_FORCE_DEFAULT_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[AI 改表助手] 已一次性恢复内置默认提示词并记录版本: ${TEMPLATE_ASSISTANT_PROMPT_FORCE_DEFAULT_VERSION_ACU}`);
+      } catch (error) {
+          logWarn_ACU('[AI 改表助手] 一次性恢复默认提示词失败:', error);
+      }
+  }
+
+/**
+ * 一次性强制关闭流式传输。UI 开关已移除，底层能力与字段保留；
+ * 同时清理各 API 预设 apiConfig 内可能残留的同名字段，避免历史值继续生效。
+ * marker 写入后不再执行。
+ */
+function forceDisableStreamingOnce_ACU() {
+      if (!settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.streamingForceDisableVersion === STREAMING_FORCE_DISABLE_VERSION_ACU) return;
+      const previousStreaming = settings_ACU.streamingEnabled;
+      const previousVersion = settings_ACU.streamingForceDisableVersion;
+      const restorePresets: Array<{ config: Record<string, any>; value: unknown; had: boolean }> = [];
+      try {
+          settings_ACU.streamingEnabled = false;
+          if (Array.isArray(settings_ACU.apiPresets)) {
+              for (const preset of settings_ACU.apiPresets) {
+                  const config = preset?.apiConfig;
+                  if (!config || typeof config !== 'object' || Array.isArray(config)) continue;
+                  const had = Object.prototype.hasOwnProperty.call(config, 'streamingEnabled');
+                  if (!had) continue;
+                  restorePresets.push({ config, value: config.streamingEnabled, had });
+                  delete config.streamingEnabled;
+              }
+          }
+          settings_ACU.streamingForceDisableVersion = STREAMING_FORCE_DISABLE_VERSION_ACU;
+          saveSettingsOrDefer_ACU();
+          logDebug_ACU(`[流式传输] 已一次性强制关闭并记录版本: ${STREAMING_FORCE_DISABLE_VERSION_ACU}`);
+      } catch (error) {
+          settings_ACU.streamingEnabled = previousStreaming;
+          settings_ACU.streamingForceDisableVersion = previousVersion;
+          for (const item of restorePresets) {
+              if (item.had) item.config.streamingEnabled = item.value;
+          }
+          logWarn_ACU('[流式传输] 一次性强制关闭未保存，下一次加载重试:', error);
+      }
+  }
+
+/**
+ * 「API工具调用」开关移入各 API 预设后的一次性迁移：把旧预设缺失（或非布尔）的
+ * apiConfig.contextToolTransportEnabled 补为 true 并落盘。已保存的布尔值（含 false）原样保留，
+ * 不读取已移除的全局开关。保存失败时恢复各预设原值与 marker，下一次加载重试。
+ */
+function backfillPresetContextToolTransportOnce_ACU() {
+      if (!settingsStorageReadyForSave_ACU || !settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.apiPresetContextToolBackfillVersion === API_PRESET_CONTEXT_TOOL_BACKFILL_VERSION_ACU) return;
+      const markerHad = Object.prototype.hasOwnProperty.call(settings_ACU, 'apiPresetContextToolBackfillVersion');
+      const marker = settings_ACU.apiPresetContextToolBackfillVersion;
+      const restorePresets: Array<{ config: Record<string, any>; had: boolean; value: unknown }> = [];
+      try {
+          if (Array.isArray(settings_ACU.apiPresets)) {
+              for (const preset of settings_ACU.apiPresets) {
+                  const config = preset?.apiConfig;
+                  if (!config || typeof config !== 'object' || Array.isArray(config)) continue;
+                  if (typeof config.contextToolTransportEnabled === 'boolean') continue;
+                  restorePresets.push({ config, had: Object.prototype.hasOwnProperty.call(config, 'contextToolTransportEnabled'), value: config.contextToolTransportEnabled });
+                  config.contextToolTransportEnabled = true;
+              }
+          }
+          settings_ACU.apiPresetContextToolBackfillVersion = API_PRESET_CONTEXT_TOOL_BACKFILL_VERSION_ACU;
+          const saved = saveSettingsOrDefer_ACU();
+          if (!saved.saved) throw new Error(saved.error || saved.warning || '设置未保存');
+          logDebug_ACU(`[API预设] API工具调用开关已补齐到 ${restorePresets.length} 个旧预设并记录版本: ${API_PRESET_CONTEXT_TOOL_BACKFILL_VERSION_ACU}`);
+      } catch (error) {
+          for (const item of restorePresets) {
+              if (item.had) item.config.contextToolTransportEnabled = item.value;
+              else delete item.config.contextToolTransportEnabled;
+          }
+          if (markerHad) settings_ACU.apiPresetContextToolBackfillVersion = marker;
+          else delete settings_ACU.apiPresetContextToolBackfillVersion;
+          logWarn_ACU('[API预设] API工具调用开关补齐未保存，下一次加载重试:', error);
+      }
+  }
+
+
+function upgradePlotPromptContainerRefactor_ACU(holder: any): { next: any; changed: boolean } {
+      if (!holder || typeof holder !== 'object' || Array.isArray(holder)) {
+          return { next: holder, changed: false };
+      }
+      const legacy = LEGACY_DEFAULT_PROMPTS_V147_ACU as any;
+      if (!legacy) return { next: holder, changed: false };
+      let changed = false;
+      const next: Record<string, any> = { ...holder };
+
+      if (matchesAnyPromptGroup_ACU(holder.promptGroup, legacy.plotPromptGroups)) {
+          next.promptGroup = cloneDefaultValue_ACU(DEFAULT_PLOT_PROMPT_GROUP_ACU);
+          changed = true;
+      } else if (matchesAnyPromptGroup_ACU(holder.promptGroup, legacy.timeRecallPromptGroups)) {
+          next.promptGroup = cloneDefaultValue_ACU((DEFAULT_TIME_RECALL_PLOT_PRESET_ACU as any).promptGroup);
+          changed = true;
+      }
+
+      if (Array.isArray(holder.plotTasks)) {
+          let tasksChanged = false;
+          const nextTasks = holder.plotTasks.map((task: any) => {
+              if (!task || typeof task !== 'object') return task;
+              if (matchesAnyPromptGroup_ACU(task.promptGroup, legacy.plotPromptGroups)) {
+                  tasksChanged = true;
+                  return { ...task, promptGroup: cloneDefaultValue_ACU(DEFAULT_PLOT_PROMPT_GROUP_ACU) };
+              }
+              if (matchesAnyPromptGroup_ACU(task.promptGroup, legacy.timeRecallPromptGroups)) {
+                  tasksChanged = true;
+                  return { ...task, promptGroup: cloneDefaultValue_ACU((DEFAULT_TIME_RECALL_PLOT_PRESET_ACU as any).plotTasks?.[0]?.promptGroup || (DEFAULT_TIME_RECALL_PLOT_PRESET_ACU as any).promptGroup) };
+              }
+              return task;
+          });
+          if (tasksChanged) {
+              next.plotTasks = nextTasks;
+              changed = true;
+          }
+      }
+
+      const defaultPlotPrompts = Array.isArray((DEFAULT_PLOT_SETTINGS_ACU as any)?.prompts)
+          ? (DEFAULT_PLOT_SETTINGS_ACU as any).prompts
+          : [];
+      const newPlotMainPrompt = defaultPlotPrompts.find((p: any) => p?.id === 'mainPrompt')?.content;
+      const newPlotSystemPrompt = defaultPlotPrompts.find((p: any) => p?.id === 'systemPrompt')?.content;
+      const newTimeRecallSystemPrompt = (DEFAULT_TIME_RECALL_PLOT_PRESET_ACU as any)?.systemPrompt;
+
+      if (Array.isArray(holder.prompts)) {
+          let promptsChanged = false;
+          const nextPrompts = holder.prompts.map((item: any) => {
+              if (!item || typeof item !== 'object') return item;
+              if (item.id === 'mainPrompt' && typeof newPlotMainPrompt === 'string' && matchesAnyPromptString_ACU(item.content, legacy.plotMainPrompts)) {
+                  promptsChanged = true;
+                  return { ...item, content: newPlotMainPrompt };
+              }
+              if (item.id === 'systemPrompt') {
+                  if (typeof newPlotSystemPrompt === 'string' && matchesAnyPromptString_ACU(item.content, legacy.plotSystemPrompts)) {
+                      promptsChanged = true;
+                      return { ...item, content: newPlotSystemPrompt };
+                  }
+                  if (typeof newTimeRecallSystemPrompt === 'string' && matchesAnyPromptString_ACU(item.content, legacy.timeRecallSystemPrompts)) {
+                      promptsChanged = true;
+                      return { ...item, content: newTimeRecallSystemPrompt };
+                  }
+              }
+              return item;
+          });
+          if (promptsChanged) {
+              next.prompts = nextPrompts;
+              changed = true;
+          }
+      }
+
+      if (typeof newPlotMainPrompt === 'string' && matchesAnyPromptString_ACU(holder.mainPrompt, legacy.plotMainPrompts)) {
+          next.mainPrompt = newPlotMainPrompt;
+          changed = true;
+      }
+      if (typeof newPlotSystemPrompt === 'string' && matchesAnyPromptString_ACU(holder.systemPrompt, legacy.plotSystemPrompts)) {
+          next.systemPrompt = newPlotSystemPrompt;
+          changed = true;
+      } else if (typeof newTimeRecallSystemPrompt === 'string' && matchesAnyPromptString_ACU(holder.systemPrompt, legacy.timeRecallSystemPrompts)) {
+          next.systemPrompt = newTimeRecallSystemPrompt;
+          changed = true;
+      }
+
+      return { next: changed ? next : holder, changed };
+  }
+
+/**
+ * [T17] 默认填表/剧情/合并提示词无损平滑升级：
+ * 仅当用户当前保存的提示词精确匹配 1.4.7 历史默认快照时才刷新到新版默认；
+ * 只要用户手动改动过任意一处，100% 原样保留绝不覆盖。
+ * 保存失败时恢复原值与版本标记，下一次加载重试。
+ */
+function upgradeDefaultPromptsRefactorOnce_ACU(): void {
+      if (!settingsStorageReadyForSave_ACU || !settings_ACU || typeof settings_ACU !== 'object') return;
+      if (settings_ACU.defaultPromptsRefactorUpgradeVersion === DEFAULT_PROMPTS_REFACTOR_UPGRADE_VERSION_ACU) return;
+      const legacy = LEGACY_DEFAULT_PROMPTS_V147_ACU as any;
+      if (!legacy) return;
+
+      const markerHad = Object.prototype.hasOwnProperty.call(settings_ACU, 'defaultPromptsRefactorUpgradeVersion');
+      const previousMarker = settings_ACU.defaultPromptsRefactorUpgradeVersion;
+      const previousCharCard = settings_ACU.charCardPrompt;
+      const previousMergeSummary = settings_ACU.mergeSummaryPrompt;
+      const previousPlotSettings = settings_ACU.plotSettings;
+
+      try {
+          let mutated = false;
+          const toolEnabled = settings_ACU.tableFillNativeToolEnabled === true;
+          if (matchesAnyPromptGroup_ACU(settings_ACU.charCardPrompt, legacy.charCardNativeGroups)) {
+              settings_ACU.charCardPrompt = buildTableFillDefaultPromptSegments_ACU(false, toolEnabled);
+              mutated = true;
+          } else if (matchesAnyPromptGroup_ACU(settings_ACU.charCardPrompt, legacy.charCardSqlGroups)) {
+              settings_ACU.charCardPrompt = buildTableFillDefaultPromptSegments_ACU(true, toolEnabled);
+              mutated = true;
+          }
+
+          if (matchesAnyPromptString_ACU(settings_ACU.mergeSummaryPrompt, legacy.mergeSummaryStrings)) {
+              settings_ACU.mergeSummaryPrompt = DEFAULT_MERGE_SUMMARY_PROMPT_ACU;
+              mutated = true;
+          }
+
+          if (settings_ACU.plotSettings && typeof settings_ACU.plotSettings === 'object' && !Array.isArray(settings_ACU.plotSettings)) {
+              const rootUpgraded = upgradePlotPromptContainerRefactor_ACU(settings_ACU.plotSettings);
+              let nextPlot = rootUpgraded.next;
+              let plotChanged = rootUpgraded.changed;
+              if (Array.isArray(nextPlot.promptPresets)) {
+                  let presetsChanged = false;
+                  const nextPresets = nextPlot.promptPresets.map((preset: any) => {
+                      const upgradedPreset = upgradePlotPromptContainerRefactor_ACU(preset);
+                      if (upgradedPreset.changed) presetsChanged = true;
+                      return upgradedPreset.next;
+                  });
+                  if (presetsChanged) {
+                      nextPlot = { ...nextPlot, promptPresets: nextPresets };
+                      plotChanged = true;
+                  }
+              }
+              if (plotChanged) {
+                  settings_ACU.plotSettings = nextPlot;
+                  mutated = true;
+              }
+          }
+
+          settings_ACU.defaultPromptsRefactorUpgradeVersion = DEFAULT_PROMPTS_REFACTOR_UPGRADE_VERSION_ACU;
+          const saved = saveSettingsOrDefer_ACU();
+          if (!saved.saved) throw new Error(saved.error || saved.warning || '设置未保存');
+          logDebug_ACU(`[默认提示词] T17 平滑升级完成${mutated ? '（已刷新未改动的旧默认）' : '（无旧默认需刷新）'}: ${DEFAULT_PROMPTS_REFACTOR_UPGRADE_VERSION_ACU}`);
+      } catch (error) {
+          settings_ACU.charCardPrompt = previousCharCard;
+          settings_ACU.mergeSummaryPrompt = previousMergeSummary;
+          settings_ACU.plotSettings = previousPlotSettings;
+          if (markerHad) settings_ACU.defaultPromptsRefactorUpgradeVersion = previousMarker;
+          else delete settings_ACU.defaultPromptsRefactorUpgradeVersion;
+          logWarn_ACU('[默认提示词] T17 平滑升级未保存，下一次加载重试:', error);
+      }
+  }
+
+
+export const API_POST_PROCESSING_UPGRADE_VERSION_ACU = 'api-merge-tools-v1';
+
+/** 只覆盖一次后处理模式；备份不含端点、密钥或提示词，保存失败恢复原值与标记。 */
+export function forceApiPromptPostProcessingOnce_ACU(): void {
+    if (!settingsStorageReadyForSave_ACU
+        || settings_ACU.apiPostProcessingUpgradeVersion === API_POST_PROCESSING_UPGRADE_VERSION_ACU) return;
+    const configs = [settings_ACU.apiConfig, ...(Array.isArray(settings_ACU.apiPresets)
+        ? settings_ACU.apiPresets.map((preset: any) => preset?.apiConfig) : [])]
+        .filter(config => config && typeof config === 'object' && !Array.isArray(config));
+    const previous = configs.map(config => ({ config, had: Object.prototype.hasOwnProperty.call(config, 'promptPostProcessing'), value: config.promptPostProcessing }));
+    const markerHad = Object.prototype.hasOwnProperty.call(settings_ACU, 'apiPostProcessingUpgradeVersion');
+    const marker = settings_ACU.apiPostProcessingUpgradeVersion;
+    const backupHad = Object.prototype.hasOwnProperty.call(settings_ACU, 'apiPostProcessingUpgradeBackup');
+    const backup = settings_ACU.apiPostProcessingUpgradeBackup;
+    try {
+        settings_ACU.apiPostProcessingUpgradeBackup = {
+            current: settings_ACU.apiConfig?.promptPostProcessing ?? null,
+            presets: (settings_ACU.apiPresets ?? []).map((preset: any) => ({
+                name: preset.name, promptPostProcessing: preset.apiConfig?.promptPostProcessing ?? null,
+            })),
+        };
+        for (const config of configs) config.promptPostProcessing = API_PROMPT_POST_PROCESSING_DEFAULT_ACU;
+        settings_ACU.apiPostProcessingUpgradeVersion = API_POST_PROCESSING_UPGRADE_VERSION_ACU;
+        const saved = saveSettingsOrDefer_ACU();
+        if (!saved.saved) throw new Error(saved.error || saved.warning || '设置未保存');
+    } catch (error) {
+        for (const item of previous) {
+            if (item.had) item.config.promptPostProcessing = item.value;
+            else delete item.config.promptPostProcessing;
+        }
+        if (markerHad) settings_ACU.apiPostProcessingUpgradeVersion = marker;
+        else delete settings_ACU.apiPostProcessingUpgradeVersion;
+        if (backupHad) settings_ACU.apiPostProcessingUpgradeBackup = backup;
+        else delete settings_ACU.apiPostProcessingUpgradeBackup;
+        logWarn_ACU('[API预设] 后处理模式一次性升级未保存，下次加载重试。', error);
+    }
+}
+
+export   function buildDefaultSettings_ACU() {
+      return {
+          apiConfig: { url: '', apiKey: '', model: '', useMainApi: true, sendViaTavern: true, max_tokens: 60000, temperature: 1.0, reasoningEffort: API_REASONING_EFFORT_DEFAULT_ACU, promptPostProcessing: API_PROMPT_POST_PROCESSING_DEFAULT_ACU, customApiFormat: 'openai_compat' },
+          apiMode: 'custom',
+          tavernProfile: '',
+          streamingEnabled: false, // [新增] 流式传输开关（默认关闭）
+          apiPresets: [] as any[],
+          defaultApiPresetName: '',
+          apiPresetBindingsByChat: {},
+          tableApiPreset: '',
+          plotApiPreset: '',
+          // 默认关闭：部分渠道只要请求体带 tools 字段就直接报错，开启前需确认渠道支持工具调用。
+          tableFillNativeToolEnabled: false,
+          // 续写 / 推演的工具方案全局开关；关闭时请求不带 tools，提示词为纯 JSON 版。
+          continuationNativeToolEnabled: false,
+          worldSimulationNativeToolEnabled: false,
+          discardUnauthorizedTableEditsEnabled: true,
+          // [剧情推进] 按剧情任务ID保存的任务级 API 预设覆盖（key=taskId, value=presetName）
+          // 不保存入聊天记录或剧情推进预设，只写进插件全局设置。
+          plotTaskApiPresetOverridesById: {} as Record<string, string>,
+          // [新增] 按表格名称保存的表级 API 预设覆盖（key=标准化表名, value=presetName）
+          // 不保存入模板，只写进数据库插件设置；同名表跨模板复用
+          tableApiPresetOverridesByName: {} as Record<string, string>,
+          charCardPrompt: DEFAULT_CHAR_CARD_PROMPT_ACU,
+          // [AI 改表助手] 可编辑提示词卡片段（空数组 = 使用默认硬编码提示词）
+          templateAssistantPromptSegments: [] as any[],
+          autoUpdateThreshold: DEFAULT_AUTO_UPDATE_THRESHOLD_ACU,
+          autoUpdateFrequency: DEFAULT_AUTO_UPDATE_FREQUENCY_ACU,
+          autoUpdateTokenThreshold: DEFAULT_AUTO_UPDATE_TOKEN_THRESHOLD_ACU,
+          // 填表模型输出最小长度（原始字符数），0 关闭；与剧情回复门槛独立，旧配置经默认值合并为 0。
+          tableFillMinResponseLength: 0,
+          updateBatchSize: 3,
+          maxConcurrentGroups: 1,
+          autoUpdateEnabled: true,
+          standardizedTableFillEnabled: true, // [新增] 规范填表功能
+          toastMuteEnabled: false, // 旧「静默提示框」，已由 silentModeEnabled 取代，只保留不再读取
+          silentModeEnabled: false, // [静默模式] 开启后不显示任何通知气泡（确认框/输入框不受影响）
+          desktopPetEnabled: true, // [桌宠] 通知气泡锚定桌宠；关闭后气泡回到原通知位置
+          deskPetJokesEnabled: true, // [桌宠] 冷笑话插播；仅在桌宠开启时生效，关闭后气泡不再插播冷笑话
+          deskPetShowRealWork: false, // [桌宠] 直接展示已有通知与任务进度的真实内容
+          plotSendDisguiseDisabled: false, // [剧情推进] 解除等待期发送伪装，不随预设切换
+          zeroLayerWorldInfoScanRounds: 2, // [零层] 最近几轮逻辑对话参与世界书扫描，0 关闭
+          // [桌宠] desktopPetPosition（按视口比例 {x,y}）刻意不放默认值：deepMerge 遇到 null 默认值会把已保存对象并成 {}。
+          // [桌宠 / 气泡外观] deskPetAppearance、noticeBubbleAppearance 只存用户改过的项，缺省值在 shared/desk-pet-appearance，这里同样不放。
+          // [剧情推进] 设置
+          plotSettings: JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU)),
+          plotPresetBindings: {}, // [剧情推进] 按聊天记录绑定剧情推进预设
+          currentTemplatePresetName: '', // [模板预设] 当前模板预设名，空表示默认预设
+          tableTemplateDefaultsRefreshVersion: '', // [模板预设] 默认表格模板一次性刷新版本
+          tableFillPromptForceDefaultVersion: '', // [填表提示词] 一次性强制恢复默认提示词版本
+          tableFillToolPromptUpgradeVersion: '', // [填表提示词] 工具化默认提示词一次性升级版本
+          tableFillToolDefaultOffVersion: '', // [填表提示词] 工具调用默认关闭后的提示词降级版本
+          apiPresetContextToolBackfillVersion: '', // [API预设] API工具调用开关补齐到各预设的一次性迁移版本
+          creativeIdentityPromptUpgradeVersion: '', // [创作身份声明] 默认提示词身份句一次性升级版本
+          defaultPromptsRefactorUpgradeVersion: '', // [T17] 默认填表/剧情/合并提示词无损平滑升级版本
+          templateAssistantPromptForceDefaultVersion: '', // [AI 改表助手] 一次性强制恢复默认提示词版本
+          // [填表功能] 正文标签提取，从上下文中提取指定标签的内容发送给AI，User回复不受影响
+          tableContextExtractTags: '',
+          tableContextExtractRules: [] as any[],
+          // [填表功能] 正文标签排除：将指定标签内容从上下文中移除
+          tableContextExcludeTags: '',
+          tableContextExcludeRules: [] as any[],
+          // [填表功能] 仅识别最后一对 <tableEdit> 标签
+          tableEditLastPairOnly: true,
+          removeTags: '',
+          importSplitSize: 10000,
+          importPromptExcludeImportedWorldbookEntries: true, // [新增] 仅外部导入时，填表提示词中的世界书占位符屏蔽所有带"外部导入-"标签的条目
+          skipUpdateFloors: 0, // 跳过更新楼层（全局）
+          retainRecentLayers: 100, // [新增] 保留最近N层本地数据 (0或空=全部保留)
+          manualSelectedTables: [] as any[],
+          // [新增] 表格更新锁定（按聊天+隔离标签存储；仅对 updateRow 生效）
+          tableUpdateLocks: {},
+          // [新增] 总结表/总体大纲"编码索引列"特殊锁定（默认锁定）
+          specialIndexLocks: {},
+          // [新增] 0TK占用模式全局默认值：新对话会继承这个值
+          zeroTkOccupyModeDefault: false,
+          // [Profile] dataIsolationEnabled/code 由当前 profile 决定；history 走 globalMeta
+          dataIsolationCode: '',
+          dataIsolationHistory: [] as any[], // legacy 字段保留但不再持久化
+          characterSettings: {}, // Start with an empty object
+          worldbookAutoSelectByCharacter: {} as CharacterWorldbookAutoSelectStore_ACU, // [世界书智能选择] 按角色卡记录优化/拒绝状态（独立字段）
+          knownCustomEntryNames: [] as any[], // [新增] 记录已创建的自定义条目名称，用于清理
+          mergeSummaryPrompt: DEFAULT_MERGE_SUMMARY_PROMPT_ACU, // [新增] 合并总结提示词
+          mergeTargetCount: 1, // [新增] 合并目标条数
+          mergeBatchSize: 5, // [新增] 合并批次大小
+          mergeStartIndex: 1, // [新增] 合并起始条数
+          mergeEndIndex: null as number | null, // [新增] 合并终止条数
+          autoMergeEnabled: false, // [新增] 是否开启自动合并总结
+          autoMergeThreshold: 20, // [新增] 自动合并总结楼层数
+          autoMergeReserve: 0, // [新增] 保留固定楼层数
+          deleteStartFloor: null as number | null, // [新增] 删除起始楼层 (null表示从头开始)
+          deleteEndFloor: null as number | null, // [新增] 删除终止楼层 (null表示到末尾)
+          // [新增] 酒馆提示词模板功能
+          promptTemplateSettings: {
+            enabled: true,           // 总开关
+            maxNestingDepth: 10,     // 最大嵌套深度
+            debugMode: false         // 调试模式
+          },
+          // [新增] 存储模式（默认原生模式，用户可切换到 SQLite）
+          storageMode: 'native' as const,
+          // [新增] 正文优化功能
+          contentOptimizationSettings: {
+            enabled: false,                    // 是否启用正文优化模块
+            autoOptimize: true,                // AI回复后是否自动执行替换（与手动触发解耦）
+            rewriteMode: 'replace' as 'replace' | 'rewrite', // 改写方式：replace=JSON局部词句替换，rewrite=全文重写
+            apiPreset: '',                     // 优化使用的API预设（为空则使用当前配置）
+            seamlessMode: true,                // 无感替换模式：显示遮罩，优化完成后直接显示结果
+            autoApply: true,                   // 是否自动应用优化结果（关闭时显示对比让用户选择）
+            showDiff: true,                    // 是否显示优化对比（非无感模式下有效）
+            parallelMode: false,               // 填表与正文替换并行执行（默认关闭）
+            minLength: 100,                    // 最小优化长度阈值
+            maxOptimizations: 10,              // 单次最大优化项数
+            loopCount: 1,                      // 循环优化次数
+            retryCount: 3,                     // 自动重试次数（API调用失败时自动重试，默认3次）
+            extractTags: '',                   // 正文标签提取（从正文中提取指定标签内容进行优化）
+            extractRules: [] as any[],                  // 正文标签提取规则（结构化）
+            excludeTags: '',                   // 标签排除（优化时排除指定标签内容）
+            excludeRules: [] as any[],                  // 标签排除规则（结构化）
+            promptGroup: buildDefaultContentOptimizationPromptGroup_ACU(), // 局部替换提示词组（段落编辑器）
+            rewritePromptGroup: buildDefaultContentRewritePromptGroup_ACU(), // 全文重写提示词组（独立存储）
+            promptPresets: [] as any[],                 // 提示词组预设列表
+          },
+          // [向量记忆] 全局配置，跟随数据库设置而非角色/对话
+          vectorMemoryConfig: null as any,
+      };
+  }
+
+
+export   function applyTemplateScopeForCurrentChat_ACU({ isolationKey = getCurrentIsolationKey_ACU() } = {}) {
+      const normalizedKey = normalizeTemplateScopeIsolationKey_ACU(isolationKey);
+      const migratedScopeState = migrateLegacyTemplateScopeForCurrentChat_ACU({ isolationKey: normalizedKey });
+      const scopeState = getCurrentChatTemplateScopeState_ACU({ isolationKey: normalizedKey }) || migratedScopeState;
+      const selectedPresetName = normalizeTemplatePresetSelectionValue_ACU(scopeState?.presetName || '');
+      let targetSnapshot = null;
+
+      if (scopeState?.mode === 'chat_override' && scopeState?.templateStr) {
+          targetSnapshot = sanitizeTemplateSnapshotForChat_ACU(scopeState.templateStr);
+      } else if (scopeState?.mode === 'preset_link') {
+          if (selectedPresetName) {
+              targetSnapshot = sanitizeTemplateSnapshotForChat_ACU(getTemplatePreset_ACU(selectedPresetName)?.templateStr || null);
+          } else {
+              targetSnapshot = getDefaultTemplateSnapshot_ACU();
+          }
+      }
+
+      if (!targetSnapshot?.templateStr) {
+          targetSnapshot = getGlobalTemplateSnapshotForCurrentProfile_ACU();
+      }
+      if (!targetSnapshot?.templateStr) return null;
+
+      _set_TABLE_TEMPLATE_ACU(targetSnapshot.templateStr);
+      if (scopeState?.mode === 'chat_override' && scopeState?.templateStr) {
+          logDebug_ACU(`[TemplateScope] Applied chat template override for key [${normalizedKey || '默认'}].`);
+          return {
+              mode: 'chat_override',
+              isolationKey: normalizedKey,
+              presetName: scopeState.presetName || '',
+          };
+      }
+      if (scopeState?.mode === 'preset_link') {
+          logDebug_ACU(`[TemplateScope] Applied legacy preset_link fallback for key [${normalizedKey || '默认'}]: ${selectedPresetName || '默认预设'}.`);
+          return {
+              mode: 'chat_override',
+              isolationKey: normalizedKey,
+              presetName: selectedPresetName,
+          };
+      }
+
+      logDebug_ACU(`[TemplateScope] Applied global template for key [${normalizedKey || '默认'}].`);
+      return {
+          mode: 'inherit_global',
+          isolationKey: normalizedKey,
+          presetName: getCurrentTemplatePresetName_ACU(settings_ACU, { requireExisting: false }),
+      };
+  }
+
+// [从 data/repositories/isolation-repo.ts 移入] 切换隔离 Profile（业务编排，不属于 data 层）
+export async function switchIsolationProfile_ACU(newCodeRaw: string): Promise<void> {
+    const newCode = normalizeIsolationCode_ACU(newCodeRaw);
+    const oldCode = normalizeIsolationCode_ACU(settings_ACU?.dataIsolationCode || '');
+    const recoveredCodes = getProfileRecoveryCodes_ACU() || [];
+    const oldLoadedFromDefaults = isCurrentSettingsLoadedFromDefaults_ACU();
+
+    loadGlobalMeta_ACU();
+    // 先读并校验目标设置与模板，损坏不能被当作新 Profile，也不能先切换 activeIsolationCode。
+    readProfileSettingsFromStorage_ACU(newCode);
+    readAndValidateProfileTemplate_ACU(newCode);
+    if (!settingsStorageReadyForSave_ACU || settingsReadFailure_ACU) {
+        throw settingsReadFailure_ACU || new ConfigStorageReadError_ACU('settings', 'read_failed');
+    }
+    // 若当前处于无配置回落默认态且并非配置档找回流程，首次写入前先向服务器核对。
+    if (recoveredCodes.length === 0 && oldLoadedFromDefaults) {
+        const verified = await verifySettingsWithServerBeforeFirstWrite_ACU();
+        if (verified.status === 'conflict') {
+            throw new Error(verified.message);
+        }
+        if (verified.status === 'error') {
+            throw new Error(verified.error);
+        }
+        if (verified.status === 'stale') {
+            throw new Error('设置已在核对期间重新加载，已取消本次配置档切换，请确认当前配置后重试。');
+        }
+    }
+    // 旧槽位若仅在内存中回落了默认值（例如配置档找回态），切换时不把默认值写回旧槽位。
+    if (!oldLoadedFromDefaults) {
+        if (!persistSettingsToStorage_ACU(settings_ACU, oldCode)) {
+            throw new Error('当前配置保存失败，未切换 Profile。');
+        }
+    }
+    for (const code of recoveredCodes) addDataIsolationHistory_ACU(code, { save: false });
+    if (oldCode) addDataIsolationHistory_ACU(oldCode, { save: false });
+    if (newCode) addDataIsolationHistory_ACU(newCode, { save: false });
+    globalMeta_ACU.activeIsolationCode = newCode;
+    normalizeDataIsolationHistory_ACU(globalMeta_ACU.isolationCodeList);
+    // 用户已明确选择配置档，恢复写入全局元信息。
+    setGlobalMetaWriteSuspended_ACU(false);
+    setProfileRecoveryCodes_ACU(null);
+    saveGlobalMeta_ACU();
+
+    ensureProfileExists_ACU(newCode, { seedFromCurrent: !oldLoadedFromDefaults, settings: settings_ACU });
+
+    loadSettings_ACU();
+    applyTemplateScopeForCurrentChat_ACU({ isolationKey: newCode });
+}
+
+// [从 data/repositories/template-preset-repo.ts 移入] 修改当前模板预设名 + 可选持久化
+export function persistCurrentTemplatePresetName_ACU(settingsObj: any, presetName: any, { save = true } = {}): string {
+    if (!settingsObj || typeof settingsObj !== 'object') return '';
+    const normalizedPresetName = normalizeTemplatePresetSelectionValue_ACU(presetName);
+    settingsObj.currentTemplatePresetName = normalizedPresetName;
+    if (save) {
+        const blocked = checkSettingsWriteGate_ACU();
+        if (blocked) {
+            logWarn_ACU('[设置保存] 模板预设名保存已被写入门禁阻止:', blocked.error || blocked.warning || blocked.code);
+            return normalizedPresetName;
+        }
+        const code = normalizeIsolationCode_ACU(settingsObj?.dataIsolationCode || globalMeta_ACU?.activeIsolationCode || '');
+        persistSettingsToStorage_ACU(settingsObj, code);
+    }
+    return normalizedPresetName;
+}
+
+// getCurrentCharSettings_ACU 和 getCurrentWorldbookConfig_ACU 已移至 settings-readers.ts
+export function setGlobalPlotEnabled_ACU(modeEnabled: boolean): boolean {
+    const enabled = !!modeEnabled;
+    const blocked = checkSettingsWriteGate_ACU();
+    if (blocked) {
+        logWarn_ACU('[设置保存] 剧情全局开关保存已被写入门禁阻止:', blocked.error || blocked.warning || blocked.code);
+        return settings_ACU.plotSettings?.enabled === true;
+    }
+    if (!settings_ACU.plotSettings || typeof settings_ACU.plotSettings !== 'object' || Array.isArray(settings_ACU.plotSettings)) {
+        settings_ACU.plotSettings = JSON.parse(JSON.stringify(DEFAULT_PLOT_SETTINGS_ACU));
+    }
+
+    settings_ACU.plotSettings.enabled = enabled;
+    globalMeta_ACU.plotEnabledGlobal = enabled;
+    saveGlobalMeta_ACU();
+    return enabled;
+}
+
+// [从 popup-bindings.ts / api-registry.ts 提取] 切换 0TK 占用模式的完整业务流程
+export function setZeroTkOccupyMode_ACU(modeEnabled: boolean) {
+    const enabled = !!modeEnabled;
+    const blocked = checkSettingsWriteGate_ACU();
+    if (blocked) {
+        logWarn_ACU('[设置保存] 0TK 占用模式保存已被写入门禁阻止:', blocked.error || blocked.warning || blocked.code);
+        return;
+    }
+    settings_ACU.zeroTkOccupyModeDefault = enabled;
+    globalMeta_ACU.zeroTkOccupyModeGlobal = enabled;
+
+    // 0TK 只控制大纲注入条目本身，不再强制关闭交火模式。
+    const cfg = getCurrentWorldbookConfig_ACU();
+    cfg.zeroTkOccupyMode = enabled;
+    cfg.outlineEntryEnabled = !enabled;
+    saveGlobalMeta_ACU();
+    saveSettings_ACU();
+}
+
+// ============================================================
+// 合并配置导入
+// ============================================================
+
+/**
+ * 导入合并配置中的 settings 字段
+ * 纯业务逻辑：将 combinedData 中的各字段赋值到 settings 对象
+ * 不涉及 UI（toast、DOM 更新由 presentation 层负责）
+ * 事务语义：先快照，保存失败回滚全部字段后抛出错误，避免导入污染 settings。
+ * 
+ * @returns 被修改的字段名列表（供 presentation 层更新对应的 UI 元素）
+ */
+function normalizeAssistantPromptRoleForImport_ACU(raw: unknown): string {
+    const role = String(raw || 'SYSTEM').trim();
+    if (role === 'assistant') return 'assistant';
+    if (role.toUpperCase() === 'SYSTEM') return 'SYSTEM';
+    if (role.toUpperCase() === 'USER') return 'USER';
+    if (role.toUpperCase() === 'ASSISTANT') return 'assistant';
+    return 'SYSTEM';
+}
+
+/**
+ * 归一化 AI 改表助手提示词段（与 template-assistant service 的 normalize 语义保持一致）
+ * 避免导入的脏数据直接进 settings；空内容段会被过滤。
+ */
+function normalizeAssistantPromptSegmentsForImport_ACU(input: unknown): Array<{ role: string; content: string; deletable: boolean; pinned: boolean }> {
+    if (!Array.isArray(input)) return [];
+    return input
+        .map((item: any) => ({
+            role: normalizeAssistantPromptRoleForImport_ACU(item?.role),
+            content: String(item?.content ?? ''),
+            deletable: item?.deletable !== false,
+            pinned: item?.pinned === true,
+        }))
+        .filter((seg) => !!seg.content.trim());
+}
+
+export function applyCombinedSettingsImport_ACU(combinedData: any): string[] {
+    const modifiedFields: string[] = [];
+    const FIELDS = [
+        'charCardPrompt',
+        'mergeSummaryPrompt',
+        'templateAssistantPromptSegments',
+        'mergeTargetCount',
+        'mergeBatchSize',
+        'mergeStartIndex',
+        'mergeEndIndex',
+        'autoMergeEnabled',
+        'autoMergeThreshold',
+        'autoMergeReserve',
+        'deleteStartFloor',
+        'deleteEndFloor',
+    ];
+    const snapshot: Record<string, unknown> = {};
+    for (const field of FIELDS) {
+        const value = (settings_ACU as Record<string, unknown>)[field];
+        snapshot[field] = value && typeof value === 'object'
+            ? JSON.parse(JSON.stringify(value))
+            : value;
+    }
+
+    // 导入提示词
+    if (Array.isArray(combinedData.prompt)) {
+        settings_ACU.charCardPrompt = combinedData.prompt;
+        modifiedFields.push('charCardPrompt');
+    }
+
+    // 导入合并提示词
+    if (combinedData.mergeSummaryPrompt) {
+        settings_ACU.mergeSummaryPrompt = combinedData.mergeSummaryPrompt;
+        modifiedFields.push('mergeSummaryPrompt');
+    }
+
+    // 导入 AI 改表助手提示词段（须归一化后再入库，避免脏数据进 settings）
+    if (Array.isArray(combinedData.templateAssistantPromptSegments)) {
+        settings_ACU.templateAssistantPromptSegments =
+            normalizeAssistantPromptSegmentsForImport_ACU(combinedData.templateAssistantPromptSegments);
+        modifiedFields.push('templateAssistantPromptSegments');
+    }
+
+    // 导入合并设置
+    if (typeof combinedData.mergeSummaryPrompt !== 'undefined' ||
+        typeof combinedData.autoMergeEnabled !== 'undefined') {
+
+        // 手动合并设置
+        settings_ACU.mergeTargetCount = combinedData.mergeTargetCount || 1;
+        settings_ACU.mergeBatchSize = combinedData.mergeBatchSize || 5;
+        settings_ACU.mergeStartIndex = combinedData.mergeStartIndex || 1;
+        settings_ACU.mergeEndIndex = combinedData.mergeEndIndex || null;
+        modifiedFields.push('mergeTargetCount', 'mergeBatchSize', 'mergeStartIndex', 'mergeEndIndex');
+
+        // 自动合并设置
+        settings_ACU.autoMergeEnabled = combinedData.autoMergeEnabled || false;
+        settings_ACU.autoMergeThreshold = combinedData.autoMergeThreshold || 20;
+        settings_ACU.autoMergeReserve = combinedData.autoMergeReserve || 0;
+        modifiedFields.push('autoMergeEnabled', 'autoMergeThreshold', 'autoMergeReserve');
+
+        // 删除楼层范围设置
+        settings_ACU.deleteStartFloor = combinedData.deleteStartFloor || null;
+        settings_ACU.deleteEndFloor = combinedData.deleteEndFloor || null;
+        modifiedFields.push('deleteStartFloor', 'deleteEndFloor');
+    }
+
+    let saveResult;
+    try {
+        saveResult = saveSettings_ACU();
+    } catch (error) {
+        // 保存过程抛异常同样视为失败：回滚后抛出
+        for (const field of FIELDS) {
+            (settings_ACU as Record<string, unknown>)[field] = snapshot[field];
+        }
+        logError_ACU('[合并配置导入] 保存异常，已回滚全部导入字段。', error);
+        throw new Error('合并配置保存失败，已回滚。');
+    }
+    if (!saveResult.saved) {
+        // 回滚全部已修改字段，避免导入失败污染 settings
+        for (const field of FIELDS) {
+            (settings_ACU as Record<string, unknown>)[field] = snapshot[field];
+        }
+        logError_ACU('[合并配置导入] 保存失败，已回滚全部导入字段。', saveResult.error || saveResult.warning || '');
+        throw new Error(saveResult.warning || saveResult.error || '合并配置保存失败，已回滚。');
+    }
+    return modifiedFields;
+}
+
+// re-export data 层基础设施（供 presentation 层通过 service 层访问，避免 presentation→data 直接依赖）
+export { getConfigStorage_ACU, persistTavernSettings_ACU } from '../../data/storage/tavern-storage';
+export { saveCurrentProfileTemplate_ACU } from '../../data/repositories/profile-repo';
+export { getDataIsolationHistory_ACU, removeDataIsolationHistory_ACU } from '../../data/repositories/isolation-repo';
+export { getCurrentSettingsLoadBaseline_ACU } from './settings-server-sync';
+export { getSettingsLoadReadinessSnapshot_ACU } from '../../shared/settings-load-readiness';
