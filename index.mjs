@@ -36,6 +36,7 @@ export function apply(ctx) {
   registerHandle('updateInventory', async args => service.updateInventoryState(args?.gameId, args?.rows))
   registerHandle('updateQuests', async args => service.updateQuestsState(args?.gameId, args?.rows))
   registerHandle('updateCharacters', async args => service.updateCharactersState(args?.gameId, args?.rows))
+  registerHandle('restoreTables', async args => service.restoreTablesState(args?.gameId, args?.exported))
   registerHandle('settings', async args => service.readSettings(args?.gameId))
   registerHandle('setAuto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
   registerHandle('logs', async args => service.readLogs({ limit: args?.limit }))

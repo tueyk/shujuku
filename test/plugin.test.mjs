@@ -254,7 +254,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateCharacters', 'shujuku/updateGlobal', 'shujuku/updateInventory', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateQuests', 'shujuku/updateSkills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restoreTables', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateCharacters', 'shujuku/updateGlobal', 'shujuku/updateInventory', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateQuests', 'shujuku/updateSkills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -2320,4 +2320,74 @@ test('自动整理跨回合：省略表的回合沿用快照，手工维护后�
   assert.equal(view.quests.rows.length, 2)
   assert.equal(view.importantCharacters.rows.length, 2)
   assert.equal(view.importantCharacters.rows[0].is_absent, '否')
+})
+
+test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与其它表、非法拒绝且不写入', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({ rows: [fields(2, { summary: '导入前纪要' })], global_state: globalState() })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  const exported = {
+    schema: 'shujuku-data-export', version: 1, gameId: 'another-game',
+    globalState: globalState({ current_location: '城东·诊所' }),
+    protagonist: protagonist(),
+    options: options(),
+    protagonistSkills: { rows: skills() },
+    inventory: { rows: inventory() },
+    quests: { rows: quests() },
+    importantCharacters: { rows: characters() },
+  }
+  assert.deepEqual(await callHost(host, 'restoreTables', { gameId: GAME, exported }), { ok: true, restored: 7 })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.rows[0].summary, '导入前纪要')
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.options.option_1, options().option_1)
+  assert.equal(view.protagonistSkills.rows.length, 2)
+  assert.equal(view.inventory.rows.length, 2)
+  assert.equal(view.quests.rows.length, 2)
+  assert.equal(view.importantCharacters.rows.length, 2)
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.tables.chronicle.rows[0].summary, '导入前纪要')
+  assert.equal(record.data.tables.globalState.current_location, '城东·诊所')
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'import' && entry.level === 'info' && entry.message === '表格数据已恢复'))
+
+  // 只有非空表会被恢复，其余表保持原值；纪要与进度不变
+  const partial = {
+    schema: 'shujuku-data-export', version: 1,
+    globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null,
+    importantCharacters: { rows: [characters()[0]] },
+  }
+  assert.deepEqual(await callHost(host, 'restoreTables', { gameId: GAME, exported: partial }), { ok: true, restored: 1 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.options.option_1, options().option_1)
+  assert.equal(view.protagonistSkills.rows.length, 2)
+  assert.equal(view.inventory.rows.length, 2)
+  assert.equal(view.quests.rows.length, 2)
+  assert.equal(view.importantCharacters.rows.length, 1)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: { ...exported, version: 2 } }), /导入数据格式不受支持/)
+  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: { ...exported, importantCharacters: { rows: [{ name: '林默', is_absent: '可能' }] } } }), /只能是“是”或“否”/)
+  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: { schema: 'shujuku-data-export', version: 1 } }), /没有可恢复的表格快照/)
+  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: null }), /导入数据无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.importantCharacters.rows.length, 1)
+  const logsAfter = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logsAfter.some(entry => entry.stage === 'import' && entry.level === 'error' && entry.message === '恢复表格数据失败'))
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.importantCharacters.rows.length, 1)
 })

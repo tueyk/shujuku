@@ -400,7 +400,7 @@ function loadPanelModule() {
   new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
   const harness = createHarness()
   const { Panel } = moduleDef.factory(() => harness.React).__test
-  return { harness, Panel }
+  return { harness, Panel, window: fakeWindow }
 }
 
 test('client.js Panel：读取失败展示错误并自动展开日志，不崩溃', async () => {
@@ -537,6 +537,78 @@ test('client.js Panel：角色索引离场/空简介格式，以及剪贴板不�
       assert.ok(textOf(tree).includes('复制失败，请在面板中手动选择内容。'))
     }
     assert.ok(textOf(tree).includes('茶馆会面'))
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+  }
+})
+
+test('client.js Panel：从剪贴板导入表格需确认，取消不调用，确认后提交并提示；异局数据拒绝', async () => {
+  const { harness, Panel, window: moduleWindow } = loadPanelModule()
+  const view = fullView()
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/restoreTables') return { ok: true, restored: 7 }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const exported = {
+    schema: 'shujuku-data-export', version: 1, gameId: 'g1',
+    globalState: view.globalState, protagonist: view.protagonist, options: view.options,
+    protagonistSkills: view.protagonistSkills, inventory: view.inventory, quests: view.quests,
+    importantCharacters: view.importantCharacters,
+  }
+  let clipboardText = JSON.stringify(exported)
+  let confirmAnswer = false
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  moduleWindow.confirm = () => confirmAnswer
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, writable: true,
+    value: { clipboard: { async readText() { return clipboardText } } },
+  })
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+  try {
+    // 取消确认：不调用 restoreTables，提示已取消
+    await buttonByLabel(tree, '导入表格').props.onClick()
+    tree = harness.render(render)
+    assert.ok(textOf(tree).includes('已取消导入。'))
+    assert.equal(calls.filter(call => call.route === 'shujuku/restoreTables').length, 0)
+
+    // 确认导入：提交完整导出对象与 gameId，提示恢复张数
+    confirmAnswer = true
+    await buttonByLabel(tree, '导入表格').props.onClick()
+    await settle()
+    let restores = calls.filter(call => call.route === 'shujuku/restoreTables')
+    assert.equal(restores.length, 1)
+    assert.equal(restores[0].args.gameId, 'g1')
+    assert.equal(restores[0].args.exported.schema, 'shujuku-data-export')
+    assert.equal(restores[0].args.exported.protagonist.char_name, '沈砚')
+    assert.ok(textOf(tree).includes('已恢复 7 张表（未改纪要）。'))
+
+    // 异局导出数据：拒绝且不调用宿主
+    clipboardText = JSON.stringify({ ...exported, gameId: 'other-game' })
+    await buttonByLabel(tree, '导入表格').props.onClick()
+    await settle()
+    restores = calls.filter(call => call.route === 'shujuku/restoreTables')
+    assert.equal(restores.length, 1)
+    assert.ok(textOf(tree).includes('导出数据属于其它对局，不能导入当前对局。'))
   } finally {
     if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
     else delete globalThis.navigator

@@ -677,6 +677,51 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const importTables = async () => {
+        if (!gameId) return
+        setError('')
+        setNotice('')
+        try {
+          if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+            throw new Error('当前环境无法读取剪贴板。')
+          }
+          let exported
+          try {
+            exported = JSON.parse(await navigator.clipboard.readText())
+          } catch {
+            throw new Error('剪贴板内容不是有效的导出数据。')
+          }
+          if (!exported || exported.schema !== 'shujuku-data-export' || exported.version !== 1) {
+            throw new Error('剪贴板内容不是本插件的导出数据。')
+          }
+          if (exported.gameId && exported.gameId !== gameId) {
+            throw new Error('导出数据属于其它对局，不能导入当前对局。')
+          }
+          const tableKeys = ['globalState', 'protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters']
+          if (!tableKeys.some(key => exported[key] != null)) {
+            throw new Error('导出数据中没有可恢复的表格快照。')
+          }
+          const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? window.confirm('将用剪贴板中导出的表格快照覆盖当前对局对应表（不改纪要），继续吗？')
+            : false
+          if (!confirmed) {
+            setNotice('已取消导入。')
+            return
+          }
+          const result = await call(ui, 'restoreTables', { gameId, exported })
+          if (!mountedRef.current) return
+          setNotice(`已恢复 ${result?.restored ?? 0} 张表（未改纪要）。`)
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        }
+      }
+
       const copyRow = async row => {
         const text = `[${row.code_index}] ${row.time_span}｜${row.location}\n概览：${row.summary}\n正文：${row.chronicle_text}`
         try {
@@ -748,6 +793,11 @@ window.__ModuleLoader__.load({
               disabled: !view || loading || !!editing,
               onClick: downloadData,
             }, '下载数据'),
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+              disabled: !gameId || loading || saving || summarizing || resetting || deleting || !!editing || confirmReset || !!deletingCode,
+              onClick: importTables,
+            }, '导入表格'),
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !gameId || loading || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset,
