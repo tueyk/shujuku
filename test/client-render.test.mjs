@@ -665,3 +665,89 @@ test('client.js Panel：导入表格的剪贴板不可用、JSON 无效、格式
     else delete globalThis.navigator
   }
 })
+
+test('client.js Panel：代码计时全局表只保存地点与经过时间，历史时间记录可修改并提示重算条数', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  view.protagonist = {
+    ...view.protagonist,
+    gender_age: '男·0天',
+    gender: '男',
+    age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+  }
+  view.globalState = {
+    turn: 3, textVersion: 'v1', time_mode: 'managed', baseline_time: '0407-10-20 15:40',
+    current_location: '格雷拉特家宅邸', cur_time: '0407-10-23 16:00',
+    prev_scene_time: '0407-10-20 16:00', elapsed_time: '3天',
+  }
+  view.timeHistory = [
+    { turn: 2, textVersion: 'v1', baseline_time: '0407-10-20 15:40', current_location: '农家', cur_time: '0407-10-20 16:00', prev_scene_time: null, elapsed_time: '20分' },
+    { turn: 3, textVersion: 'v1', baseline_time: '0407-10-20 15:40', current_location: '格雷拉特家宅邸', cur_time: '0407-10-23 16:00', prev_scene_time: '0407-10-20 16:00', elapsed_time: '3天' },
+  ]
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/update-global') return { ok: true }
+      if (route === 'shujuku/update-elapsed') return { ok: true, entryTurn: args.entryTurn, elapsed_time: args.elapsed_time, changed: 2, affectedTurns: [2, 3], cur_time: '0407-10-24 16:00' }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+  let text = textOf(tree)
+  assert.ok(text.includes('计时基线'))
+  assert.ok(text.includes('0407-10-20 15:40'))
+  assert.ok(text.includes('时间记录'))
+  assert.ok(text.includes('第 2 轮'))
+  assert.ok(text.includes('男·0天'))
+
+  // 编辑全局：当前时间与上轮时间只读，只提交地点与经过时间
+  cardButton(tree, '全局数据表（第 3 轮更新）', '编辑').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('编辑全局数据表'))
+  const labels = elementsOf(tree).filter(el => el.type === 'label' && textOf(el).includes('（代码计算，只读）'))
+  assert.equal(labels.length, 2)
+  for (const label of labels) {
+    const input = elementsOf(label).find(el => el.type === 'input')
+    assert.equal(input.props.disabled, true)
+  }
+  const locationLabel = elementsOf(tree).find(el => el.type === 'label' && textOf(el).startsWith('当前地点'))
+  elementsOf(locationLabel).find(el => el.type === 'input').props.onChange({ target: { value: '格雷拉特家宅邸·庭院' } })
+  tree = harness.render(render)
+  const elapsedLabel = elementsOf(tree).find(el => el.type === 'label' && textOf(el).startsWith('本轮经过的时间'))
+  elementsOf(elapsedLabel).find(el => el.type === 'input').props.onChange({ target: { value: '4天' } })
+  tree = harness.render(render)
+  await cardButton(tree, '编辑全局数据表', '保存').props.onClick()
+  await settle()
+  const globalCall = calls.find(call => call.route === 'shujuku/update-global')
+  assert.deepEqual(globalCall.args, { gameId: 'g1', patch: { current_location: '格雷拉特家宅邸·庭院', elapsed_time: '4天' } })
+  assert.ok(textOf(tree).includes('全局数据已保存。'))
+
+  // 修改第 2 轮历史经过时间：保存并提示共更新多少条时间记录
+  await buttonByLabel(tree, '修改时间').props.onClick()
+  tree = harness.render(render)
+  const timeInput = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '第 2 轮经过的时间')
+  assert.ok(timeInput)
+  timeInput.props.onChange({ target: { value: '1天' } })
+  tree = harness.render(render)
+  await buttonByLabel(tree, '保存').props.onClick()
+  await settle()
+  const elapsedCall = calls.find(call => call.route === 'shujuku/update-elapsed')
+  assert.deepEqual(elapsedCall.args, { gameId: 'g1', entryTurn: 2, elapsed_time: '1天' })
+  assert.ok(textOf(tree).includes('已修改第 2 轮经过时间，共更新 2 条时间记录。'))
+})

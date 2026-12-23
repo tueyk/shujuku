@@ -131,6 +131,9 @@ window.__ModuleLoader__.load({
       const [autoSummarize, setAutoSummarize] = React.useState(false)
       const [autoLoaded, setAutoLoaded] = React.useState(false)
       const [autoBusy, setAutoBusy] = React.useState(false)
+      const [timeEditTurn, setTimeEditTurn] = React.useState(null)
+      const [timeDraft, setTimeDraft] = React.useState('')
+      const [timeSaving, setTimeSaving] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -215,6 +218,9 @@ window.__ModuleLoader__.load({
         setAutoSummarize(false)
         setAutoLoaded(false)
         setAutoBusy(false)
+        setTimeEditTurn(null)
+        setTimeDraft('')
+        setTimeSaving(false)
         load()
         loadSettings()
       }, [gameId, load, loadSettings])
@@ -229,6 +235,8 @@ window.__ModuleLoader__.load({
       const inventory = view?.inventory ?? null
       const quests = view?.quests ?? null
       const characters = view?.importantCharacters ?? null
+      const timeHistory = Array.isArray(view?.timeHistory) ? view.timeHistory : []
+      const globalManaged = globalState?.time_mode === 'managed'
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -295,6 +303,8 @@ window.__ModuleLoader__.load({
               occupation: protagonist.occupation,
               past_experience: protagonist.past_experience,
               personality: protagonist.personality,
+              ...(protagonist.gender !== undefined ? { gender: protagonist.gender } : {}),
+              ...(protagonist.age_anchor !== undefined ? { age_anchor: protagonist.age_anchor } : {}),
             }
           : { char_name: '', gender_age: '', appearance: '', occupation: '', past_experience: '', personality: '' })
         setError('')
@@ -358,7 +368,52 @@ window.__ModuleLoader__.load({
       }
 
       const updateCharacterDraft = (index, key, value) => {
-        setCharactersDraft(prev => prev.map((item, i) => i === index ? { ...item, [key]: value } : item))
+        setCharactersDraft(prev => prev.map((item, i) => {
+          if (i !== index) return item
+          const next = { ...item, [key]: value }
+          if (key === 'gender_age' && item.age_anchor) next.age_anchor = null
+          return next
+        }))
+      }
+
+      const startTimeEdit = entry => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing || timeSaving) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setTimeEditTurn(entry.turn)
+        setTimeDraft(entry.elapsed_time)
+        setError('')
+        setNotice('')
+      }
+
+      const cancelTimeEdit = () => {
+        if (timeSaving) return
+        setTimeEditTurn(null)
+        setTimeDraft('')
+      }
+
+      const saveTimeEdit = async entryTurn => {
+        if (!gameId || timeSaving) return
+        setTimeSaving(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'update-elapsed', { gameId, entryTurn, elapsed_time: timeDraft })
+          if (!mountedRef.current) return
+          setTimeEditTurn(null)
+          setTimeDraft('')
+          setNotice(`已修改第 ${entryTurn} 轮经过时间，共更新 ${Number(result?.changed) || 0} 条时间记录。`)
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setTimeSaving(false)
+        }
       }
 
       const cancelEdit = () => {
@@ -389,7 +444,10 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           if (editingGlobal) {
-            await call(ui, 'update-global', { gameId, patch: { ...globalDraft } })
+            const patch = globalManaged
+              ? { current_location: globalDraft.current_location ?? '', elapsed_time: globalDraft.elapsed_time ?? '' }
+              : { ...globalDraft }
+            await call(ui, 'update-global', { gameId, patch })
           } else if (editingProtagonist) {
             await call(ui, 'update-protagonist', { gameId, patch: { ...protagonistDraft } })
           } else if (editingOptions) {
@@ -439,6 +497,8 @@ window.__ModuleLoader__.load({
                 appearance: row.appearance ?? '',
                 key_items: row.key_items ?? '',
                 past_experience: row.past_experience ?? '',
+                ...(row.gender !== undefined ? { gender: row.gender } : {}),
+                ...(row.age_anchor !== undefined ? { age_anchor: row.age_anchor } : {}),
               })),
             })
           } else {
@@ -755,10 +815,10 @@ window.__ModuleLoader__.load({
               onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })),
             }))
 
-      const renderGlobalField = (key, label, placeholder) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
+      const renderGlobalField = (key, label, placeholder, readOnly = false) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
         h('span', { className: 'sj-label' }, label),
         h('input', {
-          className: 'sj-input', type: 'text', value: globalDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving,
+          className: 'sj-input', type: 'text', value: globalDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving || readOnly,
           onChange: event => setGlobalDraft(prev => ({ ...prev, [key]: event.target.value })),
         }))
 
@@ -766,7 +826,11 @@ window.__ModuleLoader__.load({
         h('span', { className: 'sj-label' }, label),
         h('input', {
           className: 'sj-input', type: 'text', value: protagonistDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving,
-          onChange: event => setProtagonistDraft(prev => ({ ...prev, [key]: event.target.value })),
+          onChange: event => setProtagonistDraft(prev => {
+            const next = { ...prev, [key]: event.target.value }
+            if (key === 'gender_age' && prev.age_anchor) next.age_anchor = null
+            return next
+          }),
         }))
 
       const renderOptionsField = (key, label) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
@@ -821,9 +885,9 @@ window.__ModuleLoader__.load({
                 ? h(React.Fragment, null,
                     h('div', { className: 'sj-global-title' }, '编辑全局数据表'),
                     renderGlobalField('current_location', '当前地点', '只写本级场景名'),
-                    renderGlobalField('cur_time', '当前时间', 'YYYY-MM-DD HH:MM'),
-                    renderGlobalField('prev_scene_time', '上轮场景时间', '可留空；YYYY-MM-DD HH:MM'),
-                    renderGlobalField('elapsed_time', '经过的时间', '如 3小时20分、2天、0分'),
+                    renderGlobalField('cur_time', globalManaged ? '当前时间（代码计算，只读）' : '当前时间', 'YYYY-MM-DD HH:MM', globalManaged),
+                    renderGlobalField('prev_scene_time', globalManaged ? '上轮场景时间（代码计算，只读）' : '上轮场景时间', '可留空；YYYY-MM-DD HH:MM', globalManaged),
+                    renderGlobalField('elapsed_time', globalManaged ? '本轮经过的时间' : '经过的时间', '如 3小时20分、0分'),
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
@@ -832,11 +896,17 @@ window.__ModuleLoader__.load({
                       h('span', null, globalState ? `全局数据表（第 ${globalState.turn} 轮更新）` : '全局数据表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeEditTurn !== null || timeSaving,
                         onClick: startGlobalEdit,
                       }, globalState ? '编辑' : '新建')),
                     globalState
                       ? h(React.Fragment, null,
+                          ...(globalManaged
+                            ? [
+                                h('span', { className: 'sj-global-label' }, '计时基线'),
+                                h('span', { className: 'sj-global-value' }, globalState.baseline_time),
+                              ]
+                            : []),
                           h('span', { className: 'sj-global-label' }, '当前地点'),
                           h('span', { className: 'sj-global-value' }, globalState.current_location),
                           h('span', { className: 'sj-global-label' }, '当前时间'),
@@ -844,7 +914,29 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-label' }, '上轮场景时间'),
                           h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
                           h('span', { className: 'sj-global-label' }, '经过的时间'),
-                          h('span', { className: 'sj-global-value' }, globalState.elapsed_time))
+                          h('span', { className: 'sj-global-value' }, globalState.elapsed_time),
+                          timeHistory.length > 0
+                            ? h(React.Fragment, null,
+                                h('div', { className: 'sj-global-title', style: { gridColumn: '1 / -1', marginTop: '4px' } }, '时间记录'),
+                                timeHistory.map(entry => h(React.Fragment, { key: `time-${entry.turn}` },
+                                  h('span', { className: 'sj-global-label' }, `第 ${entry.turn} 轮`),
+                                  h('span', { className: 'sj-global-value' }, `${entry.elapsed_time} · ${entry.cur_time}`),
+                                  timeEditTurn === entry.turn
+                                    ? h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1', alignItems: 'center' } },
+                                        h('input', {
+                                          className: 'sj-input', type: 'text', style: { flex: '1 1 140px' }, value: timeDraft, disabled: timeSaving,
+                                          placeholder: '如 3小时20分、0分', 'aria-label': `第 ${entry.turn} 轮经过的时间`,
+                                          onChange: event => setTimeDraft(event.target.value),
+                                        }),
+                                        h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: timeSaving, onClick: cancelTimeEdit }, '取消'),
+                                        h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: timeSaving, onClick: () => saveTimeEdit(entry.turn) }, timeSaving ? '保存中…' : '保存'))
+                                    : h('button', {
+                                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', style: { justifySelf: 'start' },
+                                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeSaving || timeEditTurn !== null,
+                                        onClick: () => startTimeEdit(entry),
+                                      }, '修改时间')))
+                                )
+                            : null)
                       : h('div', { className: 'sj-global-empty' }, '尚未生成全局数据，可点「新建」手工填写。')))
           : null,
         view

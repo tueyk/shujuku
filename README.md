@@ -1,7 +1,20 @@
 # shujuku（龙血玄黄·数据库 DSH Tavern 移植）
 
-- 状态：开发中，八张默认表均已落地并支持整理生成与手工新建/编辑（纪要表、全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表与重要角色表）；世界书导出、召回、续写、推演等未纳入，不能当作完整移植。
+- 状态：开发中，八张默认表均已落地并支持整理生成与手工新建/编辑；全局时间改由代码托管（含历史经过时间修改与级联重算、人物年龄锚点计算），旧版时间记录仍兼容；世界书导出、召回、续写、推演等未纳入，不能当作完整移植。
 - 目标：把龙血玄黄·数据库尽量完整地移植为 DSH Tavern 的独立插件。
+
+## 时间与年龄（代码托管）
+
+本节为当前口径；下文旧条目中“模型填写 cur_time / prev_scene_time / 每轮维护 gender_age”的描述仅适用于未启用代码计时的旧记录兼容。
+
+- 代码计时全局状态：记录含 `time_mode: 'managed'`、`baseline_time`、`current_location`、`cur_time`、`prev_scene_time`、`elapsed_time`。首次建立时间状态时模型提交 `baseline_time`（本轮前的时间起点）+`current_location`+`elapsed_time`；之后每轮 `global_state` 必填，且只提交 `current_location` 与 `elapsed_time`。`cur_time = (prev_scene_time || baseline_time) + elapsed_time`，`prev_scene_time = 上一轮可见计时快照的 cur_time`（首个计时快照为 null，旧状态迁移时为旧 cur_time），全部由代码计算并校验一致；模型不得提交/修改 `cur_time`、`prev_scene_time`、`baseline_time`（旧状态迁移或首轮建立除外，基线固定后不一致会拒绝）。
+- 经过时间：只允许有序整数 `天`→`小时`→`分`（如 `0分`、`25分`、`3小时20分`、`1天2小时30分`），小时 0–23、分 0–59、天为整数；无时间流逝必须显式写 `0分`，不能省略；拒绝小数、负数、`约`、`月/年/周`、秒及模糊词，规范化时省略零单位（如 `1天0小时5分`→`1天5分`）。一次整理多轮的批量只提交从上一状态到本批末尾的净向前时间；模型不再输出场景时间。
+- 历法：公历式月份长度与闰年规则（按故事的四位纪年数字，整除 4/100/400），年份范围 0001–9999，使用纯整数日期算法，不依赖 JS Date/时区/DST。
+- 旧记录兼容：旧式 `global_state`（带 `cur_time`/`prev_scene_time`）仍可读写；若尚未启用代码计时，旧式提交仍接受；旧状态遇到新式提交时以旧 `cur_time` 为基线与上一轮时间自动迁移为 managed。已启用 managed 的对局若省略 `global_state` 或仍提交旧字段会被拒绝。重置纪要保留全局计时记录与进度外的其它表。
+- 年龄：主角与重要角色行新增可选 `gender`（纯性别词）与 `age_anchor`：`{kind:'birth', time}` 按公历式当前时间精确计算岁/个月/天；`{kind:'age', time, value, unit:'岁'|'个月'|'天', approximate}` 从锚点时刻起按经过整天数累加（月按 30 天、岁按 365 天，`approximate` 默认 true 显示带“约”）。`gender_age` 仍保留：有锚点时展示值由代码按当前可见最新代码时间计算并覆盖年龄部分（`性别·年龄`）；模型可省略已有锚点，由插件按主角/同名角色沿用上一轮锚点；手工编辑其它字段也保留锚点。手动修改 `gender_age` 文本会清除该角色/主角的锚点（面板同时提交 `age_anchor:null`），随后按手动文本显示，不再被代码覆盖。无“岁/月/天”锚点或只有“青年”等描述时不计算；种族成熟度不推算。
+- 历史经过时间：`read` 返回当前剧情线可见的 `timeHistory`（按轮排序的 managed 快照）。面板全局数据卡片的「时间记录」逐轮显示经过时间与当前时间，点「修改时间」可改任意历史轮的 `elapsed_time`（`shujuku/update-elapsed`，参数 `entryTurn`、`elapsed_time`）；服务从目标轮起按新经过时间重算它及当前可见剧情线中其后所有 managed 快照的 `prev_scene_time`/`cur_time`（保留每轮纪要与其它表，不动其它版本/分支/隐藏分支，逐轮整批校验 64 KB 后顺序保存，非跨轮事务）。重置纪要保留时间记录。
+- 最新一轮手工编辑（`shujuku/update-global`）在 managed 下只允许 `current_location` 与 `elapsed_time`，直接改 `cur_time`/`prev_scene_time`/`baseline_time` 会被拒绝；修改会重算该最新快照的当前时间并自动影响展示年龄。
+- 暂不做：秒级精度、`月/年/周`作为经过时间、任务时限/药效/冷却等进一步到期计算、基线手动校准界面、逐轮 `time_span` 自动生成（纪要行的 `time_span` 仍是模型写的叙事时间，不参与时钟/年龄计算）。相关纯函数与测试在 `lib/timekeeping.mjs`、`test/timekeeping.test.mjs`。
 
 ## 当前版本：纪要表首版
 
@@ -42,7 +55,7 @@ node --test test/*.test.mjs
 
 目录：
 
-- `index.mjs`：宿主侧入口，注册 `read` / `summarize` / `update` / `delete` / `reset` / `settings` / `set-auto` / `logs` 与各表的 `update-global` / `update-protagonist` / `update-options` / `update-skills` / `update-inventory` / `update-quests` / `update-characters`、`restore-tables` 处理函数，以及 `turnSection`、回合结束自动整理监听。宿主 `tavern.handle` 的名称只允许小写字母、数字和 `. _ : / -`（不能含大写字母），因此这些自定义路由都使用小写连字符形式，前缀均为 `shujuku/`。
+- `index.mjs`：宿主侧入口，注册 `read` / `summarize` / `update` / `delete` / `reset` / `settings` / `set-auto` / `logs` 与各表的 `update-global` / `update-protagonist` / `update-options` / `update-skills` / `update-inventory` / `update-quests` / `update-characters`、`restore-tables`、`update-elapsed` 处理函数，以及 `turnSection`、回合结束自动整理监听。宿主 `tavern.handle` 的名称只允许小写字母、数字和 `. _ : / -`（不能含大写字母），因此这些自定义路由都使用小写连字符形式，前缀均为 `shujuku/`。
 - `client.js`：浏览器侧 React 面板（`window.__ModuleLoader__.load`，不依赖 npm 安装）。
 - `lib/chronicle.mjs`：纪要表字段校验、编码索引、按轮增量、注入文本与整理提示词。
 - `lib/global-state.mjs`：全局数据表字段校验与当前剧情线最新状态选择。

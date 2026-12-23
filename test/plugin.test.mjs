@@ -257,11 +257,11 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [] })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -2393,4 +2393,205 @@ test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与�
   assert.deepEqual(view.rows, [])
   assert.equal(view.globalState.current_location, '城东·诊所')
   assert.equal(view.importantCharacters.rows.length, 1)
+})
+
+test('代码计时：首次提交基线与经过时间，之后只交经过时间由代码算当前时间，年龄锚点自动更新', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：降生。', 'v1', '继续')
+  const outcomes = []
+  const firstProtagonist = {
+    ...protagonist({ char_name: '沈砚', gender_age: '男·0岁' }),
+    gender: '男',
+    age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+  }
+  const firstCharacters = [{
+    ...characters()[0],
+    name: '希露菲叶特',
+    gender_age: '女·约两个月',
+    gender: '女',
+    age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
+  }]
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    if (host.state.turn === 2) {
+      const result = await tool.execute({
+        rows: [fields(2, { summary: '主角降生' })],
+        global_state: { current_location: '布耶纳村·农家', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' },
+        protagonist: firstProtagonist,
+        important_characters: firstCharacters,
+      })
+      outcomes.push(result)
+      return { text: 'ok' }
+    }
+    const noGlobal = await tool.execute({ rows: [fields(3, { summary: '缺全局状态' })] })
+    const legacyGlobal = await tool.execute({
+      rows: [fields(3, { summary: '旧格式' })],
+      global_state: globalState(),
+    })
+    const changedBaseline = await tool.execute({
+      rows: [fields(3, { summary: '改基线' })],
+      global_state: { current_location: '布耶纳村·格雷拉特家宅邸', baseline_time: '0407-10-20 15:41', elapsed_time: '1天' },
+    })
+    outcomes.push(noGlobal, legacyGlobal, changedBaseline)
+    const ok = await tool.execute({
+      rows: [fields(3, { summary: '满月零三天后拜访' })],
+      global_state: { current_location: '布耶纳村·格雷拉特家宅邸', elapsed_time: '33天18小时' },
+    })
+    outcomes.push(ok)
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.globalState, {
+    turn: 2, textVersion: 'v1', time_mode: 'managed', baseline_time: '0407-10-20 15:40',
+    current_location: '布耶纳村·农家', cur_time: '0407-10-20 16:00', prev_scene_time: null, elapsed_time: '20分',
+  })
+  assert.equal(view.protagonist.gender_age, '男·0天')
+  assert.deepEqual(view.protagonist.age_anchor, { kind: 'birth', time: '0407-10-20 15:45' })
+  assert.equal(view.importantCharacters.rows[0].gender_age, '女·约2个月')
+  assert.equal(view.timeHistory.length, 1)
+  assert.ok(host.calls.runTask[0].prompt.includes('首次建立时间状态'))
+  assert.ok(host.calls.runTask[0].prompt.includes('baseline_time'))
+  assert.ok(host.calls.runTask[0].prompt.includes('只允许按“天→小时→分”顺序'))
+
+  host.addTurn('第三轮正文：拜访。', 'v1', '继续')
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  assert.equal(outcomes[0].ok, true)
+  assert.equal(outcomes[1].ok, false)
+  assert.match(outcomes[1].error, /代码计时已启用，global_state 必须提交/)
+  assert.equal(outcomes[2].ok, false)
+  assert.match(outcomes[2].error, /代码计时只需提交 current_location 与 elapsed_time/)
+  assert.equal(outcomes[3].ok, false)
+  assert.match(outcomes[3].error, /基线时间已固定，不能修改/)
+  assert.equal(outcomes[4].ok, true)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.baseline_time, '0407-10-20 15:40')
+  assert.equal(view.globalState.prev_scene_time, '0407-10-20 16:00')
+  assert.equal(view.globalState.cur_time, '0407-11-23 10:00')
+  assert.equal(view.globalState.elapsed_time, '33天18小时')
+  assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.elapsed_time, entry.cur_time]), [
+    [2, '20分', '0407-10-20 16:00'],
+    [3, '33天18小时', '0407-11-23 10:00'],
+  ])
+  assert.equal(view.protagonist.gender_age, '男·1个月2天')
+  assert.equal(view.importantCharacters.rows[0].gender_age, '女·约3个月')
+  assert.ok(host.calls.runTask[1].prompt.includes('已启用代码计时'))
+  assert.ok(host.calls.runTask[1].prompt.includes('基线时间固定为 0407-10-20 15:40'))
+
+  // 手工改地点与最新经过时间：只允许这两个字段，当前时间随之重算
+  assert.deepEqual(await callHost(host, 'update-global', {
+    gameId: GAME,
+    patch: { current_location: '格雷拉特家宅邸·庭院', elapsed_time: '34天' },
+  }), { ok: true })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '格雷拉特家宅邸·庭院')
+  assert.equal(view.globalState.cur_time, '0407-11-23 16:00')
+  assert.equal(view.globalState.prev_scene_time, '0407-10-20 16:00')
+  await assert.rejects(callHost(host, 'update-global', { gameId: GAME, patch: { cur_time: '0407-11-24 00:00' } }), /不能直接修改/)
+  await assert.rejects(callHost(host, 'update-global', { gameId: GAME, patch: { baseline_time: '0407-10-20 15:41' } }), /不能直接修改/)
+
+  // 手工改角色/主角其它字段时沿用已有锚点并按当前时间重算年龄
+  const rawCharacter = { ...view.importantCharacters.rows[0], appearance: '新外貌', gender: undefined, age_anchor: undefined }
+  delete rawCharacter.gender
+  delete rawCharacter.age_anchor
+  assert.deepEqual(await callHost(host, 'update-characters', { gameId: GAME, rows: [rawCharacter] }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-protagonist', { gameId: GAME, patch: { occupation: '农家幼童' } }), { ok: true })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.importantCharacters.rows[0].appearance, '新外貌')
+  assert.deepEqual(view.importantCharacters.rows[0].age_anchor, { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true })
+  assert.equal(view.importantCharacters.rows[0].gender_age, '女·约3个月')
+  assert.equal(view.protagonist.occupation, '农家幼童')
+  assert.deepEqual(view.protagonist.age_anchor, { kind: 'birth', time: '0407-10-20 15:45' })
+  assert.equal(view.protagonist.gender_age, '男·1个月3天')
+  // 手动改年龄文本并显式清除锚点后，年龄不再由代码覆盖
+  assert.deepEqual(await callHost(host, 'update-protagonist', {
+    gameId: GAME,
+    patch: { gender_age: '男·0岁（手动年龄）', age_anchor: null },
+  }), { ok: true })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.protagonist.gender_age, '男·0岁（手动年龄）')
+  assert.equal(view.protagonist.age_anchor, undefined)
+
+  // 旧版时间状态在下一轮整理时自动迁移为代码计时，基线取旧状态当前时间
+  const legacyHost = createFakeHost()
+  legacyHost.addTurn('第二轮正文。', 'v1', '继续')
+  legacyHost.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(legacyHost.state.turn, { summary: '计时记录' })],
+      global_state: legacyHost.state.turn === 2
+        ? globalState()
+        : { current_location: '城东·诊所', elapsed_time: '33天18小时' },
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(legacyHost, 'summarize', { gameId: GAME })
+  legacyHost.addTurn('第三轮正文。', 'v1', '继续')
+  await callHost(legacyHost, 'summarize', { gameId: GAME })
+  const migrated = (await callHost(legacyHost, 'read', { gameId: GAME })).globalState
+  assert.equal(migrated.time_mode, 'managed')
+  assert.equal(migrated.baseline_time, '0407-10-20 09:00')
+  assert.equal(migrated.prev_scene_time, '0407-10-20 09:00')
+  assert.equal(migrated.cur_time, '0407-11-23 03:00')
+})
+
+test('修改历史经过时间：仅改目标轮及其后代码计时快照，保留纪要与其它表；非法拒绝；重置保留时间记录', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮。', 'v1', '继续')
+  const elapsedByTurn = new Map([[2, '20分'], [3, '1天'], [4, '2天']])
+  const locationByTurn = new Map([[2, '农家'], [3, '乡道'], [4, '家宅邸']])
+  host.setRunTask(async input => {
+    const turn = host.state.turn
+    const result = await input.tools[0].execute({
+      rows: [fields(turn, { summary: `第${turn}轮` })],
+      protagonist: protagonist(),
+      global_state: turn === 2
+        ? { current_location: locationByTurn.get(turn), baseline_time: '0407-10-20 15:40', elapsed_time: elapsedByTurn.get(turn) }
+        : { current_location: locationByTurn.get(turn), elapsed_time: elapsedByTurn.get(turn) },
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  for (const turn of [3, 4]) {
+    host.addTurn(`第${turn}轮。`, 'v1', '继续')
+    await callHost(host, 'summarize', { gameId: GAME })
+  }
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.cur_time, '0407-10-23 16:00')
+  assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.cur_time, entry.prev_scene_time]), [
+    [2, '0407-10-20 16:00', null],
+    [3, '0407-10-21 16:00', '0407-10-20 16:00'],
+    [4, '0407-10-23 16:00', '0407-10-21 16:00'],
+  ])
+
+  assert.deepEqual(await callHost(host, 'update-elapsed', { gameId: GAME, entryTurn: 3, elapsed_time: '3天' }), {
+    ok: true, entryTurn: 3, elapsed_time: '3天', changed: 2, affectedTurns: [3, 4], cur_time: '0407-10-25 16:00',
+  })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.elapsed_time, entry.cur_time, entry.prev_scene_time]), [
+    [2, '20分', '0407-10-20 16:00', null],
+    [3, '3天', '0407-10-23 16:00', '0407-10-20 16:00'],
+    [4, '2天', '0407-10-25 16:00', '0407-10-23 16:00'],
+  ])
+  assert.deepEqual(view.rows.map(item => item.summary), ['第2轮', '第3轮', '第4轮'])
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.globalState.baseline_time, '0407-10-20 15:40')
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'time' && entry.level === 'info' && entry.message === '经过时间已修改'))
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'update-elapsed', { gameId: GAME, entryTurn: 3, elapsed_time: '约3天' }), /经过的时间格式/)
+  await assert.rejects(callHost(host, 'update-elapsed', { gameId: GAME, entryTurn: 9, elapsed_time: '1天' }), /没有可修改的代码计时记录/)
+  await assert.rejects(callHost(host, 'update-elapsed', { gameId: GAME, entryTurn: 0, elapsed_time: '1天' }), /轮次无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  const errorLogs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(errorLogs.some(entry => entry.stage === 'time' && entry.level === 'error' && entry.message === '修改经过时间失败'))
+
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.globalState.cur_time, '0407-10-25 16:00')
+  assert.equal(view.timeHistory.length, 3)
+  assert.equal(view.protagonist.char_name, '沈砚')
 })

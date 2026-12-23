@@ -265,9 +265,12 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(withGlobal.includes('已经过的时间：0分'))
   const schema = buildSummaryToolSchema()
   assert.equal(schema.properties.global_state.type, 'object')
-  for (const key of ['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time']) {
+  for (const key of ['current_location', 'baseline_time', 'elapsed_time']) {
     assert.ok(schema.properties.global_state.properties[key])
   }
+  assert.equal(schema.properties.global_state.properties.cur_time, undefined)
+  assert.equal(schema.properties.global_state.properties.prev_scene_time, undefined)
+  assert.deepEqual(schema.properties.global_state.required, ['current_location', 'elapsed_time'])
   assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist', 'options', 'protagonist_skills', 'inventory', 'quests', 'important_characters'])
   assert.equal(schema.properties.protagonist_skills.type, 'array')
   for (const key of ['skill_name', 'skill_type', 'skill_level', 'effect_desc']) {
