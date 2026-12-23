@@ -119,6 +119,7 @@ window.__ModuleLoader__.load({
       const [skillsDraft, setSkillsDraft] = React.useState(null)
       const [inventoryDraft, setInventoryDraft] = React.useState(null)
       const [questsDraft, setQuestsDraft] = React.useState(null)
+      const [charactersDraft, setCharactersDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -202,6 +203,7 @@ window.__ModuleLoader__.load({
         setSkillsDraft(null)
         setInventoryDraft(null)
         setQuestsDraft(null)
+        setCharactersDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -345,6 +347,20 @@ window.__ModuleLoader__.load({
         setQuestsDraft(prev => prev.map((item, i) => i === index ? { ...item, [key]: value } : item))
       }
 
+      const startCharactersEdit = () => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__characters__')
+        setCharactersDraft(characters ? characters.rows.map(row => ({ ...row })) : [])
+        setError('')
+        setNotice('')
+      }
+
+      const updateCharacterDraft = (index, key, value) => {
+        setCharactersDraft(prev => prev.map((item, i) => i === index ? { ...item, [key]: value } : item))
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
@@ -355,6 +371,7 @@ window.__ModuleLoader__.load({
         setSkillsDraft(null)
         setInventoryDraft(null)
         setQuestsDraft(null)
+        setCharactersDraft(null)
       }
 
       const saveEdit = async () => {
@@ -365,7 +382,8 @@ window.__ModuleLoader__.load({
         const editingSkills = editing === '__skills__'
         const editingInventory = editing === '__inventory__'
         const editingQuests = editing === '__quests__'
-        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : editingInventory ? !Array.isArray(inventoryDraft) : editingQuests ? !Array.isArray(questsDraft) : !draft) return
+        const editingCharacters = editing === '__characters__'
+        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : editingInventory ? !Array.isArray(inventoryDraft) : editingQuests ? !Array.isArray(questsDraft) : editingCharacters ? !Array.isArray(charactersDraft) : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
@@ -410,6 +428,19 @@ window.__ModuleLoader__.load({
                 penalty: row.penalty ?? '',
               })),
             })
+          } else if (editingCharacters) {
+            await call(ui, 'updateCharacters', {
+              gameId,
+              rows: charactersDraft.map(row => ({
+                name: row.name ?? '',
+                is_absent: row.is_absent ?? '否',
+                gender_age: row.gender_age ?? '',
+                brief_intro: row.brief_intro ?? '',
+                appearance: row.appearance ?? '',
+                key_items: row.key_items ?? '',
+                past_experience: row.past_experience ?? '',
+              })),
+            })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
           }
@@ -422,7 +453,8 @@ window.__ModuleLoader__.load({
           setSkillsDraft(null)
           setInventoryDraft(null)
           setQuestsDraft(null)
-          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : editingInventory ? '背包物品已保存。' : editingQuests ? '任务与事件已保存。' : '已保存。')
+          setCharactersDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : editingInventory ? '背包物品已保存。' : editingQuests ? '任务与事件已保存。' : editingCharacters ? '重要角色已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -868,12 +900,40 @@ window.__ModuleLoader__.load({
           : null,
         view
           ? h('div', { className: 'sj-global' },
-              h('div', { className: 'sj-global-title' }, characters ? `重要角色表（第 ${characters.turn} 轮更新）` : '重要角色表'),
-              characters && characters.rows.length
-                ? h(React.Fragment, null, characters.rows.map((character, index) => h(React.Fragment, { key: `${character.name}-${index}` },
-                    h('span', { className: 'sj-global-label' }, `${character.name}${character.is_absent === '是' ? ' · 离场' : ''}`),
-                    h('span', { className: 'sj-global-value' }, `${character.brief_intro || '重要角色'}${character.gender_age ? `｜${character.gender_age}` : ''}${character.key_items ? `｜持有：${character.key_items}` : ''}`))))
-                : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。'))
+              editing === '__characters__' && Array.isArray(charactersDraft)
+                ? h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title' }, '编辑重要角色表'),
+                    charactersDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无角色，点「添加角色」新增。') : null,
+                    charactersDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
+                      h('input', { className: 'sj-input', placeholder: '姓名（必填）', value: row.name ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'name', event.target.value) }),
+                      h('select', { className: 'sj-input', value: row.is_absent ?? '否', disabled: saving, onChange: event => updateCharacterDraft(index, 'is_absent', event.target.value) },
+                        h('option', { value: '否' }, '未离场'), h('option', { value: '是' }, '已离场')),
+                      h('input', { className: 'sj-input', placeholder: '性别/年龄', value: row.gender_age ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'gender_age', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '一句话介绍（≤15字）', value: row.brief_intro ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'brief_intro', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '外貌特征', value: row.appearance ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'appearance', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '持有重要物品（分号分隔）', value: row.key_items ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'key_items', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '过往经历（≤300字）', value: row.past_experience ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'past_experience', event.target.value) }),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: () => setCharactersDraft(prev => prev.filter((_, i) => i !== index)) }, '移除'))),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                        onClick: () => setCharactersDraft(prev => [...prev, { name: '', is_absent: '否', gender_age: '', brief_intro: '', appearance: '', key_items: '', past_experience: '' }]),
+                      }, '添加角色'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, characters ? `重要角色表（第 ${characters.turn} 轮更新）` : '重要角色表'),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startCharactersEdit,
+                      }, characters ? '编辑' : '新建')),
+                    characters && characters.rows.length
+                      ? h(React.Fragment, null, characters.rows.map((character, index) => h(React.Fragment, { key: `${character.name}-${index}` },
+                          h('span', { className: 'sj-global-label' }, `${character.name}${character.is_absent === '是' ? ' · 离场' : ''}`),
+                          h('span', { className: 'sj-global-value' }, `${character.brief_intro || '重要角色'}${character.gender_age ? `｜${character.gender_age}` : ''}${character.key_items ? `｜持有：${character.key_items}` : ''}`))))
+                      : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。')))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
