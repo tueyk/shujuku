@@ -614,3 +614,54 @@ test('client.js Panel：从剪贴板导入表格需确认，取消不调用，�
     else delete globalThis.navigator
   }
 })
+
+test('client.js Panel：导入表格的剪贴板不可用、JSON 无效、格式不符与无表格快照均提示错误且不调用宿主', async () => {
+  const { harness, Panel, window: moduleWindow } = loadPanelModule()
+  const view = fullView()
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args })
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/restoreTables') return { ok: true, restored: 7 }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  moduleWindow.confirm = () => true
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const setClipboard = clipboard => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { clipboard } })
+  }
+  try {
+    const cases = [
+      [{}, '当前环境无法读取剪贴板。'],
+      [{ async readText() { return 'not-json' } }, '剪贴板内容不是有效的导出数据。'],
+      [{ async readText() { return JSON.stringify({ schema: 'other', version: 1 }) } }, '剪贴板内容不是本插件的导出数据。'],
+      [{ async readText() { return JSON.stringify({ schema: 'shujuku-data-export', version: 1, gameId: 'g1', globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null }) } }, '导出数据中没有可恢复的表格快照。'],
+    ]
+    for (const [clipboard, expected] of cases) {
+      setClipboard(clipboard)
+      await buttonByLabel(tree, '导入表格').props.onClick()
+      for (let i = 0; i < 2; i += 1) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        tree = harness.render(render)
+      }
+      const text = textOf(tree)
+      assert.ok(text.includes(expected), `应提示 ${expected}`)
+      assert.equal(calls.filter(call => call.route === 'shujuku/restoreTables').length, 0)
+      assert.ok(text.includes('茶馆会面'))
+    }
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+  }
+})
