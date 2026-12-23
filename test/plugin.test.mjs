@@ -1997,3 +1997,81 @@ test('手动编辑重要角色表：完整替换、保留同轮纪要与其它�
   assert.equal(host2.records[0].data.tables.chronicle, undefined)
   assert.equal(host2.records[0].data.tables.importantCharacters.rows.length, 1)
 })
+
+test('八张表同轮共存：一次整理保存全部，再逐一手工维护互不覆盖，重置只清纪要', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '一次保存八张表' })],
+      global_state: globalState(),
+      protagonist: protagonist(),
+      options: options(),
+      protagonist_skills: skills(),
+      inventory: inventory(),
+      quests: quests(),
+      important_characters: characters(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.options.option_4, options().option_4)
+  assert.equal(view.protagonistSkills.rows.length, 2)
+  assert.equal(view.inventory.rows.length, 2)
+  assert.equal(view.quests.rows.length, 2)
+  assert.equal(view.importantCharacters.rows.length, 2)
+  const tables = host.records.find(record => record.turn === 2).data.tables
+  for (const key of ['chronicle', 'globalState', 'protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters']) {
+    assert.ok(tables[key], `信封应包含 ${key}`)
+  }
+
+  await callHost(host, 'updateGlobal', { gameId: GAME, patch: { current_location: '城东·诊所' } })
+  await callHost(host, 'updateProtagonist', { gameId: GAME, patch: { occupation: '档案馆顾问' } })
+  await callHost(host, 'updateOptions', { gameId: GAME, patch: { option_1: '主角先去城东诊所' } })
+  await callHost(host, 'updateSkills', { gameId: GAME, rows: [skills()[0]] })
+  await callHost(host, 'updateInventory', { gameId: GAME, rows: [inventory()[1]] })
+  await callHost(host, 'updateQuests', { gameId: GAME, rows: [{ ...quests()[0], current_progress: '已取得值班记录' }] })
+  await callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ ...characters()[0], is_absent: '是' }] })
+
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.rows[0].summary, '一次保存八张表')
+  assert.equal(view.coveredThrough, 2)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.globalState.cur_time, '0407-10-20 09:00')
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.options.option_1, '主角先去城东诊所')
+  assert.equal(view.options.option_4, options().option_4)
+  assert.equal(view.protagonistSkills.rows.length, 1)
+  assert.equal(view.protagonistSkills.rows[0].skill_name, '野外急救')
+  assert.deepEqual(view.inventory.rows.map(item => item.item_name), ['铜钥匙'])
+  assert.equal(view.quests.rows.length, 1)
+  assert.equal(view.quests.rows[0].current_progress, '已取得值班记录')
+  assert.equal(view.importantCharacters.rows.length, 1)
+  assert.equal(view.importantCharacters.rows[0].is_absent, '是')
+  assert.equal(view.importantCharacters.rows[0].name, '林默')
+  // 七次手工维护都写同一轮信封，最后仍只保留一条轮次记录且所有表都在
+  assert.equal(host.records.filter(record => record.turn === 2).length, 1)
+  const finalTables = host.records.find(record => record.turn === 2).data.tables
+  for (const key of ['chronicle', 'globalState', 'protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters']) {
+    assert.ok(finalTables[key], `逐一手工维护后仍应保留 ${key}`)
+  }
+
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.options.option_1, '主角先去城东诊所')
+  assert.equal(view.protagonistSkills.rows.length, 1)
+  assert.equal(view.inventory.rows.length, 1)
+  assert.equal(view.quests.rows.length, 1)
+  assert.equal(view.importantCharacters.rows.length, 1)
+})
