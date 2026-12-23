@@ -492,7 +492,7 @@ window.__ModuleLoader__.load({
           if (!mountedRef.current) return
           setTimeEditTurn(null)
           setTimeDraft('')
-          setNotice(`已修改第 ${entryTurn} 轮经过时间，共更新 ${Number(result?.changed) || 0} 条时间记录。`)
+          setNotice(`已修改轮次编号 ${entryTurn} 的经过时间，共更新 ${Number(result?.changed) || 0} 条时间记录。`)
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -529,7 +529,7 @@ window.__ModuleLoader__.load({
         const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
           ? window.confirm(calibrateMode === 'baseline'
               ? `将计时基线改为 ${time}，并整体平移当前剧情线的全部代码计时记录，继续吗？`
-              : `将当前剧情线的当前时间校准为 ${time}（只改最新一轮，不改更早记录），继续吗？`)
+              : `将当前剧情线的当前时间校准为 ${time}（只改最新记录，不改更早记录），继续吗？`)
           : false
         if (!confirmed) {
           setNotice('已取消校准。')
@@ -944,7 +944,7 @@ window.__ModuleLoader__.load({
       const statusText = !gameId
         ? '请先打开一局游戏'
         : currentTurn > 0
-          ? `当前第 ${currentTurn} 轮 · ${coveredThrough > 0 ? `已整理至第 ${coveredThrough} 轮` : '尚未整理'}${busyAfter ? ' · 对局处理中' : ''}`
+          ? `当前轮次编号 ${currentTurn}（可能不连续，不对应楼层数） · ${coveredThrough > 0 ? `已整理至编号 ${coveredThrough}` : '尚未整理'}${busyAfter ? ' · 对局处理中' : ''}`
           : '暂无剧情'
 
       const renderField = (key, label, multiline) => h('label', { className: 'sj-field', key },
@@ -1087,7 +1087,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, globalState ? `全局数据表（第 ${globalState.turn} 轮更新）` : '全局数据表'),
+                      h('span', null, globalState ? `全局数据表（更新于轮次编号 ${globalState.turn}）` : '全局数据表'),
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
                         h('button', {
                           type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
@@ -1142,13 +1142,13 @@ window.__ModuleLoader__.load({
                             ? h(React.Fragment, null,
                                 h('div', { className: 'sj-global-title', style: { gridColumn: '1 / -1', marginTop: '4px' } }, '时间记录'),
                                 timeHistory.map(entry => h(React.Fragment, { key: `time-${entry.turn}` },
-                                  h('span', { className: 'sj-global-label' }, `第 ${entry.turn} 轮`),
+                                  h('span', { className: 'sj-global-label' }, `轮次编号 ${entry.turn}`),
                                   h('span', { className: 'sj-global-value' }, `${entry.elapsed_time} · ${entry.cur_time}`),
                                   timeEditTurn === entry.turn
                                     ? h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1', alignItems: 'center' } },
                                         h('input', {
                                           className: 'sj-input', type: 'text', style: { flex: '1 1 140px' }, value: timeDraft, disabled: timeSaving,
-                                          placeholder: '如 3小时20分、0分', 'aria-label': `第 ${entry.turn} 轮经过的时间`,
+                                          placeholder: '如 3小时20分、0分', 'aria-label': `轮次编号 ${entry.turn} 的经过时间`,
                                           onChange: event => setTimeDraft(event.target.value),
                                         }),
                                         h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: timeSaving, onClick: cancelTimeEdit }, '取消'),
@@ -1185,7 +1185,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, protagonist ? `主角信息表（第 ${protagonist.turn} 轮更新）` : '主角信息表'),
+                      h('span', null, protagonist ? `主角信息表（更新于轮次编号 ${protagonist.turn}）` : '主角信息表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -1221,7 +1221,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, options ? `选项表（第 ${options.turn} 轮更新）` : '选项表'),
+                      h('span', null, options ? `选项表（更新于轮次编号 ${options.turn}）` : '选项表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -1275,7 +1275,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, skills ? `主角技能表（第 ${skills.turn} 轮更新）` : '主角技能表'),
+                      h('span', null, skills ? `主角技能表（更新于轮次编号 ${skills.turn}）` : '主角技能表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -1323,7 +1323,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, inventory ? `背包物品表（第 ${inventory.turn} 轮更新）` : '背包物品表'),
+                      h('span', null, inventory ? `背包物品表（更新于轮次编号 ${inventory.turn}）` : '背包物品表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -1361,7 +1361,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, quests ? `任务与事件表（第 ${quests.turn} 轮更新）` : '任务与事件表'),
+                      h('span', null, quests ? `任务与事件表（更新于轮次编号 ${quests.turn}）` : '任务与事件表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -1409,7 +1409,7 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, characters ? `重要角色表（第 ${characters.turn} 轮更新）` : '重要角色表'),
+                      h('span', null, characters ? `重要角色表（更新于轮次编号 ${characters.turn}）` : '重要角色表'),
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
                         characters && characters.rows.length
                           ? h('button', {
@@ -1459,7 +1459,7 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'sj-empty' }, '读取中…')
           : rows.length === 0
             ? h('div', { className: 'sj-empty' }, coveredThrough > 0
-                ? `本局纪要已清空，整理进度保留至第 ${coveredThrough} 轮。如需重新整理，请使用「重置本局纪要」。`
+                ? `本局纪要已清空，整理进度保留至轮次编号 ${coveredThrough}。如需重新整理，请使用「重置本局纪要」。`
                 : '还没有纪要。点击「整理纪要」，按当前剧情生成。')
             : h('div', { className: 'sj-list' }, rows.map(row => {
                 const isEditing = editing === row.code_index && !!draft
