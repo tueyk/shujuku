@@ -1,0 +1,17 @@
+{
+  "name": "shujuku",
+  "version": "0.0.0-dev.0",
+  "private": true,
+  "type": "module",
+  "description": "龙血玄黄·数据库 DSH Tavern 移植（当前仅插件骨架，尚未移植功能）。",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

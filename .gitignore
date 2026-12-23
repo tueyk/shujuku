@@ -1,0 +1,10 @@
+# 宿主加载插件时自动生成的入口（不入库）
+.tavern-entry.mjs
+
+# 依赖与临时文件
+node_modules/
+_tmp_*
+*.tmp
+*.local
+.DS_Store
+Thumbs.db
