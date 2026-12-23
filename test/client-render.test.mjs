@@ -220,3 +220,97 @@ test('client.js Panel：七张非纪要表的手工编辑保存分别调用正�
   }
   assert.equal(updates.length, 7)
 })
+
+function buttonByLabel(tree, label) {
+  const button = elementsOf(tree).find(el => el.type === 'button' && textOf(el) === label)
+  assert.ok(button, `应有按钮 ${label}`)
+  return button
+}
+
+test('client.js Panel：整理、刷新、自动开关、删除确认与重置确认的实际调用', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const { Panel } = moduleDef.factory(() => harness.React).__test
+  let currentView = fullView()
+  let auto = false
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(currentView)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: auto }
+      if (route === 'shujuku/summarize') return { ok: true, added: 1, throughTurn: 4 }
+      if (route === 'shujuku/setAuto') { auto = args.enabled === true; return { ok: true, autoSummarize: auto } }
+      if (route === 'shujuku/delete') {
+        currentView = { ...currentView, rows: currentView.rows.filter(row => row.code_index !== args.codeIndex) }
+        return { ok: true, code_index: args.codeIndex }
+      }
+      if (route === 'shujuku/reset') {
+        currentView = { ...currentView, rows: [], coveredThrough: 0 }
+        return { ok: true, cleared: 1, clearedRows: 1 }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+
+  // 手动整理
+  await buttonByLabel(tree, '整理纪要').props.onClick()
+  await settle()
+  assert.ok(calls.some(call => call.route === 'shujuku/summarize' && call.args.gameId === 'g1'))
+  assert.ok(textOf(tree).includes('已新增 1 条纪要。'))
+
+  // 刷新重读视图与日志
+  const beforeRefresh = calls.filter(call => call.route === 'shujuku/read').length
+  buttonByLabel(tree, '刷新').props.onClick()
+  await settle()
+  assert.ok(calls.filter(call => call.route === 'shujuku/read').length > beforeRefresh)
+  assert.ok(calls.some(call => call.route === 'shujuku/logs'))
+
+  // 自动整理开关：调用 setAuto 并更新文案
+  const checkbox = elementsOf(tree).find(el => el.type === 'input' && el.props?.type === 'checkbox')
+  assert.ok(checkbox, '应有每轮自动整理复选框')
+  await checkbox.props.onChange()
+  await settle()
+  assert.ok(calls.some(call => call.route === 'shujuku/setAuto' && call.args.gameId === 'g1' && call.args.enabled === true))
+  let text = textOf(tree)
+  assert.ok(text.includes('每轮自动整理：已开启'))
+  assert.ok(text.includes('已开启自动整理'))
+
+  // 删除纪要：先确认按钮再调用 delete，成功后重新读取并提示
+  buttonByLabel(tree, '删除').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('确定删除这条纪要吗？'))
+  await buttonByLabel(tree, '确认删除').props.onClick()
+  await settle()
+  assert.ok(calls.some(call => call.route === 'shujuku/delete' && call.args.gameId === 'g1' && call.args.codeIndex === 'AM0001'))
+  text = textOf(tree)
+  assert.ok(text.includes('已删除 AM0001。'))
+  assert.ok(!text.includes('茶馆会面'))
+
+  // 重置纪要：二次确认后调用 reset，成功提示并恢复空态
+  buttonByLabel(tree, '重置本局纪要').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('将清空本局当前剧情线的全部纪要和整理进度'))
+  await buttonByLabel(tree, '确认重置').props.onClick()
+  await settle()
+  assert.ok(calls.some(call => call.route === 'shujuku/reset' && call.args.gameId === 'g1'))
+  text = textOf(tree)
+  assert.ok(text.includes('已完成重置，清空 1 条纪要，可重新整理。'))
+  assert.ok(!text.includes('AM0001'))
+})
