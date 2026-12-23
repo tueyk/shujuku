@@ -230,7 +230,31 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
   }
 }
 
-function submitRows(rows) {
+function completeSubmission(rows, overrides = {}) {
+  return {
+    rows,
+    global_state: globalState(),
+    protagonist: protagonist(),
+    options: options(),
+    protagonist_skills: [],
+    inventory: [],
+    quests: [],
+    important_characters: [],
+    ...overrides,
+  }
+}
+
+function submitRows(rows, overrides) {
+  return async input => {
+    const tool = input.tools.find(item => item.name === 'chronicle_submit')
+    assert.ok(tool, '工单应包含 chronicle_submit 工具')
+    const result = await tool.execute(completeSubmission(rows, overrides))
+    assert.equal(result.ok, true, `工具提交应通过：${JSON.stringify(result)}`)
+    return { text: '已提交' }
+  }
+}
+
+function submitPlainRows(rows) {
   return async input => {
     const tool = input.tools.find(item => item.name === 'chronicle_submit')
     assert.ok(tool, '工单应包含 chronicle_submit 工具')
@@ -238,6 +262,10 @@ function submitRows(rows) {
     assert.equal(result.ok, true, `工具提交应通过：${JSON.stringify(result)}`)
     return { text: '已提交' }
   }
+}
+
+function chronicleOf(record) {
+  return record?.data?.tables?.chronicle ?? record?.data
 }
 
 async function callHost(host, route, args) {
@@ -271,7 +299,7 @@ test('手动整理：只整理新增剧情，按轮增量保存并顺序分配�
   host.setRunTask(async input => {
     inputs.push(input)
     const tool = input.tools[0]
-    const result = await tool.execute({ rows: [fields(2, { summary: '茶馆打听失踪货物' })] })
+    const result = await tool.execute(completeSubmission([fields(2, { summary: '茶馆打听失踪货物' })]))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -281,14 +309,15 @@ test('手动整理：只整理新增剧情，按轮增量保存并顺序分配�
   assert.equal(host.records.length, 1)
   assert.equal(host.records[0].turn, 2)
   assert.equal(host.records[0].textVersion, 'v1')
-  assert.equal(host.records[0].data.version, RECORD_VERSION)
-  assert.equal(host.records[0].data.kind, 'chronicle-delta')
-  assert.equal(host.records[0].data.throughTurn, 2)
-  assert.deepEqual(host.records[0].data.rows.map(r => r.code_index), ['AM0001'])
+  assert.equal(host.records[0].data.version, 2)
+  assert.equal(chronicleOf(host.records[0]).version, RECORD_VERSION)
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.equal(chronicleOf(host.records[0]).throughTurn, 2)
+  assert.deepEqual(chronicleOf(host.records[0]).rows.map(r => r.code_index), ['AM0001'])
   assert.ok(encoder.encode(JSON.stringify(host.records[0].data)).length < 64 * 1024)
 
   assert.equal(inputs[0].taskName, 'chronicle-summary')
-  assert.equal(inputs[0].title, '整理纪要')
+  assert.equal(inputs[0].title, '整理数据')
   assert.equal(inputs[0].turn, 2)
   assert.equal(inputs[0].tools[0].name, 'chronicle_submit')
   assert.ok(inputs[0].prompt.includes('第 1 轮'))
@@ -305,7 +334,7 @@ test('手动整理：只整理新增剧情，按轮增量保存并顺序分配�
   assert.deepEqual(second, { ok: true, added: 1, throughTurn: 4 })
   assert.equal(host.records.length, 2)
   assert.equal(host.records[1].turn, 4)
-  assert.deepEqual(host.records[1].data.rows.map(r => r.code_index), ['AM0002'])
+  assert.deepEqual(chronicleOf(host.records[1]).rows.map(r => r.code_index), ['AM0002'])
   assert.ok(inputs.length === 1) // 本地 inputs 只收了第一次；核对第二次通过 calls.runTask
   const secondInput = host.calls.runTask[1]
   assert.ok(secondInput.prompt.includes('本次新增剧情（起始第 3 轮，结束第 4 轮'))
@@ -330,7 +359,7 @@ test('模型提交非法纪要：返回校验错误、不写入已有纪要；�
   host.addTurn('第二轮正文。', 'v1', '继续')
   const outcomes = []
   host.setRunTask(async input => {
-    const bad = await input.tools[0].execute({ rows: [fields(2, { chronicle_text: '太短' })] })
+    const bad = await input.tools[0].execute(completeSubmission([fields(2, { chronicle_text: '太短' })]))
     outcomes.push(bad)
     return { text: 'done' }
   })
@@ -347,8 +376,8 @@ test('模型提交非法纪要：返回校验错误、不写入已有纪要；�
   host2.addTurn('第二轮正文。', 'v1', '继续')
   const outcomes2 = []
   host2.setRunTask(async input => {
-    outcomes2.push(await input.tools[0].execute({ rows: [{ ...fields(2), time_span: '错了' }] }))
-    outcomes2.push(await input.tools[0].execute({ rows: [fields(2, { summary: '修正后概要' })] }))
+    outcomes2.push(await input.tools[0].execute(completeSubmission([{ ...fields(2), time_span: '错了' }])))
+    outcomes2.push(await input.tools[0].execute(completeSubmission([fields(2, { summary: '修正后概要' })])))
     // 已经成功提交后再提交应被拒绝，且不改变已捕获结果
     outcomes2.push(await input.tools[0].execute({ rows: [fields(3, { summary: '重复提交' })] }))
     return { text: 'done' }
@@ -359,7 +388,7 @@ test('模型提交非法纪要：返回校验错误、不写入已有纪要；�
   assert.equal(outcomes2[1].ok, true)
   assert.equal(outcomes2[2].ok, false)
   assert.match(outcomes2[2].error, /已经提交过/)
-  assert.deepEqual(host2.records[0].data.rows.map(r => r.summary), ['修正后概要'])
+  assert.deepEqual(chronicleOf(host2.records[0]).rows.map(r => r.summary), ['修正后概要'])
 })
 
 test('对局忙碌时拒绝整理；同一局并发整理被拒绝', async () => {
@@ -378,7 +407,7 @@ test('对局忙碌时拒绝整理；同一局并发整理被拒绝', async () =>
   host.setRunTask(async input => {
     releaseEntered()
     await gate
-    const result = await input.tools[0].execute({ rows: [fields(2)] })
+    const result = await input.tools[0].execute(completeSubmission([fields(2)]))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -394,7 +423,7 @@ test('整理期间剧情版本变化：保存被拒，不写入过期纪要', as
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({ rows: [fields(2)] })
+    const result = await input.tools[0].execute(completeSubmission([fields(2)]))
     assert.equal(result.ok, true)
     host.versions.set(2, 'v2') // 模拟中途编辑/重生成，当前显示版本变了
     return { text: 'ok' }
@@ -415,14 +444,14 @@ test('编辑纪要：更新所在的按轮记录，非法修改不写入', async
   })
   assert.deepEqual(updated, { ok: true, code_index: 'AM0001' })
   assert.equal(host.records.length, 1)
-  assert.equal(host.records[0].data.rows[0].summary, '修改后的概览')
-  assert.equal(host.records[0].data.rows[0].location, '城东·诊所')
-  assert.equal(host.records[0].data.rows[0].chronicle_text.length, 240)
+  assert.equal(chronicleOf(host.records[0]).rows[0].summary, '修改后的概览')
+  assert.equal(chronicleOf(host.records[0]).rows[0].location, '城东·诊所')
+  assert.equal(chronicleOf(host.records[0]).rows[0].chronicle_text.length, 240)
 
   await assert.rejects(callHost(host, 'update', {
     gameId: GAME, codeIndex: 'AM0001', patch: { chronicle_text: '太短' },
   }), /240–480/)
-  assert.equal(host.records[0].data.rows[0].summary, '修改后的概览')
+  assert.equal(chronicleOf(host.records[0]).rows[0].summary, '修改后的概览')
 
   await assert.rejects(callHost(host, 'update', {
     gameId: GAME, codeIndex: 'AM0001', patch: { code_index: 'AM0002' },
@@ -464,7 +493,7 @@ test('回退与换版本：只读当前剧情线的增量记录，重新整理�
   assert.deepEqual(view.rows.map(r => r.summary), ['回退前的第一条', '回退后的新第二条'])
   assert.equal(host.records.length, 3) // 旧第 4 轮记录仍在假宿主存储里，但当前剧情线读不到
   assert.equal(host.records[2].textVersion, 'v2')
-  assert.deepEqual(host.records[2].data.rows.map(r => r.code_index), ['AM0002'])
+  assert.deepEqual(chronicleOf(host.records[2]).rows.map(r => r.code_index), ['AM0002'])
 })
 
 test('turnSection 注入：有纪要时返回纪要文本，无纪要或读取失败时返回空串', async () => {
@@ -486,10 +515,10 @@ test('turnSection 注入重要角色：与纪要合并输出不超过 8000 字�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '带重要角色的注入' })],
-      important_characters: characters(),
-    })
+    const result = await input.tools[0].execute(completeSubmission(
+      [fields(2, { summary: '带重要角色的注入' })],
+      { important_characters: characters() },
+    ))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -536,8 +565,8 @@ test('重置本局纪要：清空当前剧情线纪要和进度，随后可从�
 
   const reset = await callHost(host, 'reset', { gameId: GAME })
   assert.deepEqual(reset, { ok: true, cleared: 1, clearedRows: 1 })
-  const clearedData = host.records[0].data
-  assert.deepEqual(clearedData, { version: 1, kind: 'chronicle-delta', throughTurn: 0, rows: [] })
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.deepEqual(chronicleOf(host.records[0]), { version: 1, kind: 'chronicle-delta', throughTurn: 0, rows: [] })
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows, [])
   assert.equal(view.coveredThrough, 0)
@@ -562,7 +591,7 @@ test('重置本局纪要：清空当前剧情线纪要和进度，随后可从�
   assert.deepEqual(view.rows.map(item => item.summary), ['重置后重新整理的纪要'])
   assert.equal(view.coveredThrough, 2)
   assert.equal(host.records.length, 1)
-  assert.equal(host.records[0].data.throughTurn, 2)
+  assert.equal(chronicleOf(host.records[0]).throughTurn, 2)
   const logs = (await callHost(host, 'logs', { limit: 100 })).entries
   assert.ok(logs.some(entry => entry.stage === 'reset' && entry.message === '已清空本局纪要'))
   assert.ok(logs.some(entry => entry.stage === 'summarize' && entry.message === '开始整理纪要' && entry.detail.includes('"fromTurn":1')))
@@ -587,7 +616,7 @@ test('重置多轮纪要：清空全部按轮记录中的纪要并忽略旧清�
 
   const reset = await callHost(host, 'reset', { gameId: GAME })
   assert.deepEqual(reset, { ok: true, cleared: 2, clearedRows: 2 })
-  assert.ok(host.records.every(record => record.data.throughTurn === 0 && record.data.rows.length === 0))
+  assert.ok(host.records.every(record => chronicleOf(record).throughTurn === 0 && chronicleOf(record).rows.length === 0))
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows, [])
   assert.equal(view.coveredThrough, 0)
@@ -603,9 +632,9 @@ test('重置多轮纪要：清空全部按轮记录中的纪要并忽略旧清�
   assert.deepEqual(again, { ok: true, added: 1, throughTurn: 4 })
   assert.ok(runInputs[0].prompt.includes('本次新增剧情（起始第 1 轮，结束第 4 轮'))
   assert.equal(host.records.length, 2)
-  assert.equal(host.records[0].data.throughTurn, 0)
+  assert.equal(chronicleOf(host.records[0]).throughTurn, 0)
   assert.equal(host.records[1].turn, 4)
-  assert.deepEqual(host.records[1].data.rows.map(item => item.code_index), ['AM0001'])
+  assert.deepEqual(chronicleOf(host.records[1]).rows.map(item => item.code_index), ['AM0001'])
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.summary), ['重新整理后的纪要'])
   assert.equal(view.coveredThrough, 4)
@@ -629,7 +658,7 @@ test('重置与其他纪要操作互斥：整理中、对局忙碌时拒绝', as
   host2.setRunTask(async input => {
     releaseEntered()
     await gate
-    const result = await input.tools[0].execute({ rows: [fields(2)] })
+    const result = await input.tools[0].execute(completeSubmission([fields(2)]))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -697,8 +726,8 @@ test('不连续轮次编号：按当前可见的第 1、2、120 轮整理，下�
   assert.ok(!firstInput.prompt.includes('【第 3 轮】'))
   assert.equal(host.records.length, 1)
   assert.equal(host.records[0].turn, 120)
-  assert.equal(host.records[0].data.throughTurn, 120)
-  assert.deepEqual(host.records[0].data.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(chronicleOf(host.records[0]).throughTurn, 120)
+  assert.deepEqual(chronicleOf(host.records[0]).rows.map(item => item.code_index), ['AM0001'])
   assert.equal(host.calls.getHistory.length, 6) // 读取视图换算楼层 3 次 + 整理读取剧情 3 次（1–50、51–100、101–120）
 
   host.publishTurn(121, '第四轮正文：掌柜补上缺失的一页。', 'v1', '询问缺页')
@@ -744,7 +773,8 @@ test('单条删除：只移除该条纪要，保留整理进度，被删编号�
 
   const deleted = await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0002' })
   assert.deepEqual(deleted, { ok: true, code_index: 'AM0002' })
-  assert.deepEqual(host.records[1].data, {
+  assert.equal(host.records[1].data.kind, 'shujuku-data')
+  assert.deepEqual(chronicleOf(host.records[1]), {
     version: 1, kind: 'chronicle-delta', throughTurn: 4, nextCode: 3, rows: [],
   })
   assert.equal(host.records[1].turn, 4)
@@ -785,10 +815,11 @@ test('删除旧记录中的纪要只改该轮记录，不存在的条目不写�
 
   const deleted = await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0001' })
   assert.deepEqual(deleted, { ok: true, code_index: 'AM0001' })
-  assert.deepEqual(host.records[0].data, {
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.deepEqual(chronicleOf(host.records[0]), {
     version: 1, kind: 'chronicle-delta', throughTurn: 2, nextCode: 2, rows: [],
   })
-  assert.equal(host.records[1].data.rows[0].code_index, 'AM0002')
+  assert.equal(chronicleOf(host.records[1]).rows[0].code_index, 'AM0002')
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0002'])
   assert.equal(view.coveredThrough, 4)
@@ -862,7 +893,8 @@ test('自动整理：开启后补整理已有剧情并监听回合结束，关�
       : runCount === 2
         ? fields(3, { summary: '自动整理第二条' })
         : fields(4, { summary: '自动整理第三条' })
-    const result = await input.tools[0].execute({ rows: [row] })
+    const args = runCount === 1 ? completeSubmission([row]) : { rows: [row] }
+    const result = await input.tools[0].execute(args)
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -951,7 +983,7 @@ test('自动整理排队：当前整理进行中又有新回合结束，完成�
     if (index === 1) {
       releaseEntered()
       await gate
-      const result = await tool.execute({ rows: [fields(2, { summary: '自动第一轮' })] })
+      const result = await tool.execute(completeSubmission([fields(2, { summary: '自动第一轮' })]))
       assert.equal(result.ok, true)
       return { text: 'ok' }
     }
@@ -1017,7 +1049,7 @@ test('自动整理遇到手动整理进行中会等待，手动完成后不重�
     if (runs > 1) throw new Error('同一批内容不应再次调用模型')
     releaseEntered()
     await gate
-    const result = await input.tools[0].execute({ rows: [fields(2, { summary: '手动先完成' })] })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '手动先完成' })]))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1042,7 +1074,7 @@ test('全局数据表：整理同时保存，缺少时沿用上一条，编辑/�
   host.setRunTask(async input => {
     submitted.push(input)
     const args = submitted.length === 1
-      ? { rows: [fields(2, { summary: '带全局状态' })], global_state: globalState() }
+      ? completeSubmission([fields(2, { summary: '带全局状态' })])
       : submitted.length === 2
         ? { rows: [fields(3, { summary: '沿用全局状态' })] }
         : {
@@ -1132,14 +1164,11 @@ test('全局状态校验失败不写纪要，修正后可同时保存；省略 g
   const outcomes = []
   host.setRunTask(async input => {
     const tool = input.tools[0]
-    outcomes.push(await tool.execute({
-      rows: [fields(2, { summary: '第一次被拒' })],
-      global_state: globalState({ cur_time: '2024/01/01 09:00' }),
-    }))
-    outcomes.push(await tool.execute({
-      rows: [fields(2, { summary: '修正后保存' })],
-      global_state: globalState(),
-    }))
+    outcomes.push(await tool.execute(completeSubmission(
+      [fields(2, { summary: '第一次被拒' })],
+      { global_state: globalState({ cur_time: '2024/01/01 09:00' }) },
+    )))
+    outcomes.push(await tool.execute(completeSubmission([fields(2, { summary: '修正后保存' })])))
     return { text: 'ok' }
   })
   assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
@@ -1150,21 +1179,37 @@ test('全局状态校验失败不写纪要，修正后可同时保存；省略 g
   const validationLogs = (await callHost(host, 'logs', { limit: 100 })).entries
   assert.ok(validationLogs.some(entry => entry.stage === 'tool' && entry.level === 'warn' && entry.detail.includes('当前时间格式')))
 
+  // 首次整理没有旧快照：只交纪要（或漏交任何一张表）会被拒绝，可在同一次任务内补交重试
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  host2.setRunTask(submitRows([fields(2, { summary: '只提交纪要' })]))
+  const missingOutcomes = []
+  host2.setRunTask(async input => {
+    missingOutcomes.push(await input.tools[0].execute({ rows: [fields(2, { summary: '只提交纪要' })] }))
+    missingOutcomes.push(await input.tools[0].execute(completeSubmission([fields(2, { summary: '补齐八表' })])))
+    return { text: 'ok' }
+  })
   assert.deepEqual(await callHost(host2, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  assert.equal(missingOutcomes[0].ok, false)
+  assert.match(missingOutcomes[0].error, /必须一次显式提交全部八张表/)
+  assert.match(missingOutcomes[0].error, /global_state、protagonist、options、protagonist_skills、inventory、quests、important_characters/)
+  assert.equal(missingOutcomes[1].ok, true)
   const view = await callHost(host2, 'read', { gameId: GAME })
-  assert.equal(view.globalState, null)
-  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
-  assert.equal(host2.records[0].data.kind, 'chronicle-delta')
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.options.option_1, options().option_1)
+  assert.deepEqual(view.protagonistSkills.rows, [])
+  assert.deepEqual(view.inventory.rows, [])
+  assert.deepEqual(view.quests.rows, [])
+  assert.deepEqual(view.importantCharacters.rows, [])
+  assert.deepEqual(view.rows.map(item => item.summary), ['补齐八表'])
+  assert.equal(host2.records[0].data.kind, 'shujuku-data')
 })
 
 test('手动编辑全局数据表：只改全局字段并保留同轮纪要，校验失败不写入', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({ rows: [fields(2, { summary: '第一条' })], global_state: globalState() })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '第一条' })]))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1235,10 +1280,11 @@ test('全局数据随当前剧情线和轮次版本可见：回退、重生成�
   host.addTurn('第二轮正文。', 'v1', '继续')
   let stateToSubmit = globalState()
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
+    const submission = {
       rows: [fields(host.state.turn, { summary: `第${host.state.turn}轮纪要` })],
       global_state: stateToSubmit,
-    })
+    }
+    const result = await input.tools[0].execute(host.state.turn === 2 ? completeSubmission(submission.rows, { global_state: stateToSubmit }) : submission)
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1298,11 +1344,7 @@ test('主角信息表：整理同时保存，缺少时沿用上一条，编辑/�
   const submitted = []
   host.setRunTask(async input => {
     submitted.push(input)
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '建立主角信息' })],
-      global_state: globalState(),
-      protagonist: protagonist(),
-    })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '建立主角信息' })], { protagonist: protagonist() }))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1319,7 +1361,7 @@ test('主角信息表：整理同时保存，缺少时沿用上一条，编辑/�
 
   // 下一次整理省略 protagonist：纪要照常保存，主角信息沿用上一条可见记录
   host.addTurn('第三轮正文：继续调查。', 'v1', '继续')
-  host.setRunTask(submitRows([fields(3, { summary: '未提交主角信息的整理' })]))
+  host.setRunTask(submitPlainRows([fields(3, { summary: '未提交主角信息的整理' })]))
   assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
   assert.ok(host.calls.runTask[1].prompt.includes('人物名称：沈砚'))
   assert.ok(host.calls.runTask[1].prompt.includes('过往经历：曾在旧档案室任职'))
@@ -1349,11 +1391,7 @@ test('手动编辑主角信息表：保留同轮纪要与其它表，校验失�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '同时保存三张表' })],
-      global_state: globalState(),
-      protagonist: protagonist(),
-    })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '同时保存三张表' })], { protagonist: protagonist() }))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1406,10 +1444,7 @@ test('选项表：整理时随纪要生成四项下一轮选项，省略时沿�
   const host = createFakeHost()
   host.addTurn('第二轮正文：茶馆内有人低声交谈。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '生成下一步选项' })],
-      options: options(),
-    })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '生成下一步选项' })], { options: options() }))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1426,7 +1461,7 @@ test('选项表：整理时随纪要生成四项下一轮选项，省略时沿�
 
   // 下一次整理省略 options：纪要照常保存，选项沿用上一条可见记录
   host.addTurn('第三轮正文：掌柜递出旧账册。', 'v1', '继续')
-  host.setRunTask(submitRows([fields(3, { summary: '未提交选项的整理' })]))
+  host.setRunTask(submitPlainRows([fields(3, { summary: '未提交选项的整理' })]))
   assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
   assert.ok(host.calls.runTask[1].prompt.includes('已有选项'))
   assert.ok(host.calls.runTask[1].prompt.includes('主角向掌柜打听失踪货物线索'))
@@ -1451,12 +1486,7 @@ test('手动编辑选项表：只改传入选项并保留同轮纪要；校验�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '带选项的整理' })],
-      global_state: globalState(),
-      protagonist: protagonist(),
-      options: options(),
-    })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '带选项的整理' })], { protagonist: protagonist(), options: options() }))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1512,16 +1542,16 @@ test('主角技能表：整理时校验并保存完整列表，省略沿用上�
     runs += 1
     const tool = input.tools[0]
     if (runs === 1) {
-      const bad = await tool.execute({
-        rows: [fields(2, { summary: '非法技能' })],
-        protagonist_skills: [{ skill_name: '野外急救', skill_type: '装备' }],
-      })
+      const bad = await tool.execute(completeSubmission(
+        [fields(2, { summary: '非法技能' })],
+        { protagonist_skills: [{ skill_name: '野外急救', skill_type: '装备' }] },
+      ))
       assert.equal(bad.ok, false)
       assert.match(bad.error, /只能是“主动”或“被动”/)
-      const good = await tool.execute({
-        rows: [fields(2, { summary: '学会技能' })],
-        protagonist_skills: skills(),
-      })
+      const good = await tool.execute(completeSubmission(
+        [fields(2, { summary: '学会技能' })],
+        { protagonist_skills: skills() },
+      ))
       assert.equal(good.ok, true)
     } else if (runs === 2) {
       const result = await tool.execute({ rows: [fields(3, { summary: '未提交技能快照' })] })
@@ -1581,11 +1611,10 @@ test('手动编辑主角技能表：完整替换、保留同轮纪要与其它�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '带技能的整理' })],
-      global_state: globalState(),
-      protagonist_skills: skills(),
-    })
+    const result = await input.tools[0].execute(completeSubmission(
+      [fields(2, { summary: '带技能的整理' })],
+      { protagonist_skills: skills() },
+    ))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1646,16 +1675,16 @@ test('背包物品表：整理时校验并保存完整列表，省略沿用上�
     runs += 1
     const tool = input.tools[0]
     if (runs === 1) {
-      const bad = await tool.execute({
-        rows: [fields(2, { summary: '非法物品' })],
-        inventory: [{ item_name: '铜钥匙', quantity: 0 }],
-      })
+      const bad = await tool.execute(completeSubmission(
+        [fields(2, { summary: '非法物品' })],
+        { inventory: [{ item_name: '铜钥匙', quantity: 0 }] },
+      ))
       assert.equal(bad.ok, false)
       assert.match(bad.error, /数量必须是正整数/)
-      const good = await tool.execute({
-        rows: [fields(2, { summary: '获得物品' })],
-        inventory: inventory(),
-      })
+      const good = await tool.execute(completeSubmission(
+        [fields(2, { summary: '获得物品' })],
+        { inventory: inventory() },
+      ))
       assert.equal(good.ok, true)
     } else if (runs === 2) {
       const result = await tool.execute({ rows: [fields(3, { summary: '未提交背包快照' })] })
@@ -1712,11 +1741,10 @@ test('手动编辑背包物品表：完整替换、保留同轮纪要与其它�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '带背包的整理' })],
-      global_state: globalState(),
-      inventory: inventory(),
-    })
+    const result = await input.tools[0].execute(completeSubmission(
+      [fields(2, { summary: '带背包的整理' })],
+      { inventory: inventory() },
+    ))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1781,16 +1809,16 @@ test('任务与事件表：整理时校验并保存完整列表，省略沿用�
     runs += 1
     const tool = input.tools[0]
     if (runs === 1) {
-      const bad = await tool.execute({
-        rows: [fields(2, { summary: '非法任务' })],
-        quests: [{ quest_name: '核查仓库失窃案', quest_type: '日常任务' }],
-      })
+      const bad = await tool.execute(completeSubmission(
+        [fields(2, { summary: '非法任务' })],
+        { quests: [{ quest_name: '核查仓库失窃案', quest_type: '日常任务' }] },
+      ))
       assert.equal(bad.ok, false)
       assert.match(bad.error, /只能是“主线任务”或“支线任务”/)
-      const good = await tool.execute({
-        rows: [fields(2, { summary: '记下任务' })],
-        quests: quests(),
-      })
+      const good = await tool.execute(completeSubmission(
+        [fields(2, { summary: '记下任务' })],
+        { quests: quests() },
+      ))
       assert.equal(good.ok, true)
     } else if (runs === 2) {
       const result = await tool.execute({ rows: [fields(3, { summary: '未提交任务快照' })] })
@@ -1851,16 +1879,16 @@ test('重要角色表：整理时校验并保存完整列表，省略沿用上�
     runs += 1
     const tool = input.tools[0]
     if (runs === 1) {
-      const bad = await tool.execute({
-        rows: [fields(2, { summary: '非法角色' })],
-        important_characters: [{ name: '林默', brief_intro: '城东诊所医师', is_absent: '可能' }],
-      })
+      const bad = await tool.execute(completeSubmission(
+        [fields(2, { summary: '非法角色' })],
+        { important_characters: [{ name: '林默', brief_intro: '城东诊所医师', is_absent: '可能' }] },
+      ))
       assert.equal(bad.ok, false)
       assert.match(bad.error, /只能是“是”或“否”/)
-      const good = await tool.execute({
-        rows: [fields(2, { summary: '记下重要角色' })],
-        important_characters: characters(),
-      })
+      const good = await tool.execute(completeSubmission(
+        [fields(2, { summary: '记下重要角色' })],
+        { important_characters: characters() },
+      ))
       assert.equal(good.ok, true)
     } else if (runs === 2) {
       const result = await tool.execute({ rows: [fields(3, { summary: '未提交角色快照' })] })
@@ -1917,11 +1945,10 @@ test('手动编辑任务与事件表：完整替换、保留同轮纪要与其�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '带任务的整理' })],
-      global_state: globalState(),
-      quests: quests(),
-    })
+    const result = await input.tools[0].execute(completeSubmission(
+      [fields(2, { summary: '带任务的整理' })],
+      { quests: quests() },
+    ))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -1979,11 +2006,10 @@ test('手动编辑重要角色表：完整替换、保留同轮纪要与其它�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(2, { summary: '带角色的整理' })],
-      global_state: globalState(),
-      important_characters: characters(),
-    })
+    const result = await input.tools[0].execute(completeSubmission(
+      [fields(2, { summary: '带角色的整理' })],
+      { important_characters: characters() },
+    ))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2331,7 +2357,7 @@ test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与�
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({ rows: [fields(2, { summary: '导入前纪要' })], global_state: globalState() })
+    const result = await input.tools[0].execute(completeSubmission([fields(2, { summary: '导入前纪要' })]))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2416,12 +2442,14 @@ test('代码计时：首次提交基线与经过时间，之后只交经过时�
   host.setRunTask(async input => {
     const tool = input.tools[0]
     if (host.state.turn === 2) {
-      const result = await tool.execute({
-        rows: [fields(2, { summary: '主角降生' })],
-        global_state: { current_location: '布耶纳村·农家', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' },
-        protagonist: firstProtagonist,
-        important_characters: firstCharacters,
-      })
+      const result = await tool.execute(completeSubmission(
+        [fields(2, { summary: '主角降生' })],
+        {
+          global_state: { current_location: '布耶纳村·农家', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' },
+          protagonist: firstProtagonist,
+          important_characters: firstCharacters,
+        },
+      ))
       outcomes.push(result)
       return { text: 'ok' }
     }
@@ -2518,12 +2546,13 @@ test('代码计时：首次提交基线与经过时间，之后只交经过时�
   const legacyHost = createFakeHost()
   legacyHost.addTurn('第二轮正文。', 'v1', '继续')
   legacyHost.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(legacyHost.state.turn, { summary: '计时记录' })],
-      global_state: legacyHost.state.turn === 2
-        ? globalState()
-        : { current_location: '城东·诊所', elapsed_time: '33天18小时' },
-    })
+    const turn = legacyHost.state.turn
+    const result = await input.tools[0].execute(turn === 2
+      ? completeSubmission([fields(turn, { summary: '计时记录' })])
+      : {
+          rows: [fields(turn, { summary: '计时记录' })],
+          global_state: { current_location: '城东·诊所', elapsed_time: '33天18小时' },
+        })
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2544,13 +2573,17 @@ test('修改历史经过时间：仅改目标轮及其后代码计时快照，�
   const locationByTurn = new Map([[2, '农家'], [3, '乡道'], [4, '家宅邸']])
   host.setRunTask(async input => {
     const turn = host.state.turn
-    const result = await input.tools[0].execute({
+    const global_state = turn === 2
+      ? { current_location: locationByTurn.get(turn), baseline_time: '0407-10-20 15:40', elapsed_time: elapsedByTurn.get(turn) }
+      : { current_location: locationByTurn.get(turn), elapsed_time: elapsedByTurn.get(turn) }
+    const submission = {
       rows: [fields(turn, { summary: `第${turn}轮` })],
       protagonist: protagonist(),
-      global_state: turn === 2
-        ? { current_location: locationByTurn.get(turn), baseline_time: '0407-10-20 15:40', elapsed_time: elapsedByTurn.get(turn) }
-        : { current_location: locationByTurn.get(turn), elapsed_time: elapsedByTurn.get(turn) },
-    })
+      global_state,
+    }
+    const result = await input.tools[0].execute(turn === 2
+      ? completeSubmission(submission.rows, { protagonist: submission.protagonist, global_state })
+      : submission)
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2603,24 +2636,34 @@ test('校准代码计时：当前时间只改最新轮，基线校准整体平�
   host.addTurn('第二轮。', 'v1', '继续')
   host.setRunTask(async input => {
     const turn = host.state.turn
-    const result = await input.tools[0].execute({
+    const protagonistInfo = {
+      ...protagonist({ char_name: '沈砚', gender_age: '男·0天' }),
+      gender: '男',
+      age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+    }
+    const importantCharacters = [{
+      ...characters()[0],
+      name: '希露菲叶特',
+      gender_age: '女·约两个月',
+      gender: '女',
+      age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
+    }]
+    const global_state = turn === 2
+      ? { current_location: '农家', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' }
+      : { current_location: '乡道', elapsed_time: '1天' }
+    const submission = {
       rows: [fields(turn, { summary: `校准第${turn}轮` })],
-      protagonist: {
-        ...protagonist({ char_name: '沈砚', gender_age: '男·0天' }),
-        gender: '男',
-        age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
-      },
-      important_characters: [{
-        ...characters()[0],
-        name: '希露菲叶特',
-        gender_age: '女·约两个月',
-        gender: '女',
-        age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
-      }],
-      global_state: turn === 2
-        ? { current_location: '农家', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' }
-        : { current_location: '乡道', elapsed_time: '1天' },
-    })
+      protagonist: protagonistInfo,
+      important_characters: importantCharacters,
+      global_state,
+    }
+    const result = await input.tools[0].execute(turn === 2
+      ? completeSubmission(submission.rows, {
+          protagonist: protagonistInfo,
+          important_characters: importantCharacters,
+          global_state,
+        })
+      : submission)
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2682,24 +2725,34 @@ test('重置本局数据库：清空八表与时间/基线记录，保留聊天�
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
     const turn = host.state.turn
-    const result = await input.tools[0].execute({
+    const protagonistInfo = {
+      ...protagonist({ char_name: '旧主角', gender_age: '男·0天' }),
+      gender: '男',
+      age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+    }
+    const importantCharacters = [{
+      ...characters()[0],
+      name: '旧角色',
+      gender_age: '女·约2个月',
+      gender: '女',
+      age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
+    }]
+    const global_state = turn === 2
+      ? { current_location: '旧地点', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' }
+      : { current_location: '旧地点二', elapsed_time: '1天' }
+    const submission = {
       rows: [fields(turn, { summary: `旧纪要${turn}` })],
-      global_state: turn === 2
-        ? { current_location: '旧地点', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' }
-        : { current_location: '旧地点二', elapsed_time: '1天' },
-      protagonist: {
-        ...protagonist({ char_name: '旧主角', gender_age: '男·0天' }),
-        gender: '男',
-        age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
-      },
-      important_characters: [{
-        ...characters()[0],
-        name: '旧角色',
-        gender_age: '女·约2个月',
-        gender: '女',
-        age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
-      }],
-    })
+      global_state,
+      protagonist: protagonistInfo,
+      important_characters: importantCharacters,
+    }
+    const result = await input.tools[0].execute(turn === 2
+      ? completeSubmission(submission.rows, {
+          global_state,
+          protagonist: protagonistInfo,
+          important_characters: importantCharacters,
+        })
+      : submission)
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2749,11 +2802,16 @@ test('重置本局数据库：清空八表与时间/基线记录，保留聊天�
 
   // 重置后从第 1 轮重新整理，要求首次基线并建立全新的时间与表格数据
   host.setRunTask(async input => {
-    const result = await input.tools[0].execute({
-      rows: [fields(3, { summary: '全新开始' })],
-      global_state: { current_location: '新地点', baseline_time: '0408-01-01 00:00', elapsed_time: '10分' },
-      protagonist: protagonist({ char_name: '新主角', gender_age: '女·0岁' }),
-    })
+    const missing = await input.tools[0].execute({ rows: [fields(3, { summary: '重置后只交纪要' })] })
+    assert.equal(missing.ok, false)
+    assert.match(missing.error, /缺少：global_state、protagonist、options、protagonist_skills、inventory、quests、important_characters/)
+    const result = await input.tools[0].execute(completeSubmission(
+      [fields(3, { summary: '全新开始' })],
+      {
+        global_state: { current_location: '新地点', baseline_time: '0408-01-01 00:00', elapsed_time: '10分' },
+        protagonist: protagonist({ char_name: '新主角', gender_age: '女·0岁' }),
+      },
+    ))
     assert.equal(result.ok, true)
     return { text: 'ok' }
   })
@@ -2770,11 +2828,16 @@ test('重置本局数据库：清空八表与时间/基线记录，保留聊天�
   assert.equal(view.globalState.elapsed_time, '10分')
   assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.cur_time]), [[3, '0408-01-01 00:10']])
   assert.equal(view.protagonist.char_name, '新主角')
-  assert.equal(view.options, null)
-  assert.equal(view.protagonistSkills, null)
-  assert.equal(view.inventory, null)
-  assert.equal(view.quests, null)
-  assert.equal(view.importantCharacters, null)
+  assert.equal(view.options.turn, 3)
+  assert.equal(view.options.option_1, options().option_1)
+  assert.equal(view.protagonistSkills.turn, 3)
+  assert.deepEqual(view.protagonistSkills.rows, [])
+  assert.equal(view.inventory.turn, 3)
+  assert.deepEqual(view.inventory.rows, [])
+  assert.equal(view.quests.turn, 3)
+  assert.deepEqual(view.quests.rows, [])
+  assert.equal(view.importantCharacters.turn, 3)
+  assert.deepEqual(view.importantCharacters.rows, [])
 
   // 没有任何纪要、只有手工表格/时间数据的对局也能整体重置
   const manualHost = createFakeHost()
@@ -2782,4 +2845,46 @@ test('重置本局数据库：清空八表与时间/基线记录，保留聊天�
   assert.equal((await callHost(manualHost, 'read', { gameId: GAME })).protagonist.char_name, '手工主角')
   assert.deepEqual(await callHost(manualHost, 'reset-database', { gameId: GAME }), { ok: true, cleared: 1, clearedRows: 0 })
   assert.equal((await callHost(manualHost, 'read', { gameId: GAME })).protagonist, null)
+})
+
+test('首次整理八表必须显式提交：缺任一表均校验失败，空数组可通过，有旧快照后才允许省略', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  const outcomes = []
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    const base = completeSubmission([fields(2, { summary: '首次完整八表' })], {
+      protagonist_skills: [], inventory: [], quests: [], important_characters: [],
+    })
+    for (const key of ['global_state', 'protagonist', 'options', 'protagonist_skills', 'inventory', 'quests', 'important_characters']) {
+      const args = { ...base }
+      delete args[key]
+      outcomes.push([key, await tool.execute(args)])
+    }
+    outcomes.push(['accepted', await tool.execute(base)])
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  for (const [key, result] of outcomes.slice(0, -1)) {
+    assert.equal(result.ok, false, `缺少 ${key} 应被拒绝`)
+    assert.ok(result.error.includes(key), `错误应指出缺少 ${key}`)
+  }
+  assert.equal(outcomes.at(-1)[1].ok, true)
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.options.option_1, options().option_1)
+  assert.deepEqual(view.protagonistSkills.rows, [])
+  assert.deepEqual(view.inventory.rows, [])
+  assert.deepEqual(view.quests.rows, [])
+  assert.deepEqual(view.importantCharacters.rows, [])
+
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.setRunTask(submitPlainRows([fields(3, { summary: '已有旧快照后可省略其它表' })]))
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  const next = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(next.globalState.turn, 2)
+  assert.equal(next.protagonist.turn, 2)
+  assert.equal(next.options.turn, 2)
+  assert.deepEqual(next.rows.map(row => row.summary), ['首次完整八表', '已有旧快照后可省略其它表'])
 })

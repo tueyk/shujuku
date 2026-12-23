@@ -1,4 +1,4 @@
-// shujuku 浏览器侧面板（首版）：只展示与编辑纪要表，并提供「整理纪要」按钮。
+// shujuku 浏览器侧面板（首版）：只展示与编辑纪要表，并提供「整理数据」按钮。
 // 数据读写全部经宿主插件接口（tavernUi.callHost），不直接访问宿主页面或数据文件。
 window.__ModuleLoader__.load({
   id: 'shujuku',
@@ -1110,7 +1110,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'sj-btn',
               disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
               onClick: onSummarize,
-            }, summarizing ? '正在整理…' : '整理纪要'))),
+            }, summarizing ? '正在整理…' : '整理数据'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
         confirmReset
@@ -1502,7 +1502,7 @@ window.__ModuleLoader__.load({
           : rows.length === 0
             ? h('div', { className: 'sj-empty' }, coveredThrough > 0
                 ? `本局纪要已清空，整理进度${coveredFloor > 0 ? `保留至第 ${coveredFloor} 楼` : '已保留'}。如需重新整理，请使用「重置本局纪要」。`
-                : '还没有纪要。点击「整理纪要」，按当前剧情生成。')
+                : '还没有纪要。点击「整理数据」，按当前剧情生成。')
             : h('div', { className: 'sj-list' }, rows.map(row => {
                 const isEditing = editing === row.code_index && !!draft
                 return h('div', { className: 'sj-card', key: row.code_index },

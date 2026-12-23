@@ -363,7 +363,7 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   }
 
   // 手动整理
-  await buttonByLabel(tree, '整理纪要').props.onClick()
+  await buttonByLabel(tree, '整理数据').props.onClick()
   await settle()
   assert.ok(calls.some(call => call.route === 'shujuku/summarize' && call.args.gameId === 'g1'))
   assert.ok(textOf(tree).includes('已新增 1 条纪要。'))
@@ -472,11 +472,11 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
   }
 
   // 整理失败：提示错误、不进入“正在整理…”且纪要仍在
-  await buttonByLabel(tree, '整理纪要').props.onClick()
+  await buttonByLabel(tree, '整理数据').props.onClick()
   await settle()
   let text = textOf(tree)
   assert.ok(text.includes('模型调用失败：模拟超时'))
-  assert.ok(elementsOf(tree).some(el => el.type === 'button' && textOf(el) === '整理纪要' && !el.props.disabled))
+  assert.ok(elementsOf(tree).some(el => el.type === 'button' && textOf(el) === '整理数据' && !el.props.disabled))
   assert.ok(text.includes('茶馆会面'))
 
   // 保存失败：提示错误、不显示成功提示、保留编辑界面并可取消
