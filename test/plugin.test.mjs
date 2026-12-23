@@ -1127,3 +1127,65 @@ test('手动编辑全局数据：同一轮没有纪要及时也可保存，之�
   assert.equal(host.records[0].data.tables.chronicle.rows[0].code_index, 'AM0001')
   assert.equal(host.records[0].data.tables.globalState.elapsed_time, '0分')
 })
+
+test('全局数据随当前剧情线和轮次版本可见：回退、重生成后显示对应状态', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  let stateToSubmit = globalState()
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(host.state.turn, { summary: `第${host.state.turn}轮纪要` })],
+      global_state: stateToSubmit,
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME }) // turn 2 v1 -> A
+  const stateA = globalState()
+
+  host.addTurn('第三轮正文（第一版）。', 'v1', '继续')
+  const stateB = globalState({
+    current_location: '城东·诊所', cur_time: '0407-10-20 10:30',
+    prev_scene_time: '0407-10-20 09:00', elapsed_time: '1小时30分',
+  })
+  stateToSubmit = stateB
+  await callHost(host, 'summarize', { gameId: GAME }) // turn 3 v1 -> B
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.turn, 3)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+
+  // 回退到第 2 轮：第 3 轮记录不可见，全局数据回到第 2 轮保存的 A
+  host.state.turn = 2
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 2)
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.globalState.current_location, stateA.current_location)
+  assert.equal(view.globalState.cur_time, stateA.cur_time)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+
+  // 在第 3 轮重新生成新版本 v2：整理保存新分支 C，不覆盖旧 v1 的 B
+  host.publishTurn(3, '第三轮正文（重生成版本）。', 'v2', '继续')
+  const stateC = globalState({
+    current_location: '旧城区·旅馆', cur_time: '0407-10-20 12:00',
+    prev_scene_time: '0407-10-20 09:00', elapsed_time: '3小时',
+  })
+  stateToSubmit = stateC
+  await callHost(host, 'summarize', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 3)
+  assert.equal(view.globalState.current_location, '旧城区·旅馆')
+  assert.equal(view.globalState.cur_time, '0407-10-20 12:00')
+  assert.equal(host.records.filter(record => record.turn === 3).length, 2)
+  const v1Record = host.records.find(record => record.turn === 3 && record.textVersion === 'v1')
+  const v2Record = host.records.find(record => record.turn === 3 && record.textVersion === 'v2')
+  assert.equal(v1Record.data.tables.globalState.current_location, '城东·诊所')
+  assert.equal(v2Record.data.tables.globalState.current_location, '旧城区·旅馆')
+
+  // 切回旧版本 v1：仍是 B；两个版本各自保留纪要与全局数据
+  host.versions.set(3, 'v1')
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.deepEqual(v1Record.data.tables.chronicle.rows.map(item => item.code_index), ['AM0002'])
+  // 两个版本各自是独立分支：都从第 2 轮已有 AM0001 接续，各自分配 AM0002
+  assert.deepEqual(v2Record.data.tables.chronicle.rows.map(item => item.code_index), ['AM0002'])
+})
