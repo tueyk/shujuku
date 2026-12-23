@@ -1,0 +1,158 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+// 轻量 React hooks 测试壳：只用于在 Node 中真实执行 Panel 渲染与简单点击，验证 1066 行客户端没有运行时错误。
+function createHarness() {
+  const states = []
+  const refs = []
+  const effects = []
+  const callbacks = []
+  let index = 0
+  let scheduled = []
+  const changed = (prev, deps) => !prev || !deps || deps.some((value, i) => !Object.is(value, prev[i]))
+  const React = {
+    Fragment: 'Fragment',
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: props || {},
+        children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false && child !== true),
+      }
+    },
+    useRef(initial) {
+      const i = index++
+      if (!(i in refs)) refs[i] = { current: initial }
+      return refs[i]
+    },
+    useState(initial) {
+      const i = index++
+      if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial
+      return [states[i], value => { states[i] = typeof value === 'function' ? value(states[i]) : value }]
+    },
+    useEffect(fn, deps) {
+      const i = index++
+      if (changed(effects[i]?.deps, deps)) {
+        effects[i] = { deps, fn }
+        scheduled.push(fn)
+      }
+    },
+    useCallback(fn, deps) {
+      const i = index++
+      if (callbacks[i] && !changed(callbacks[i].deps, deps)) return callbacks[i].fn
+      callbacks[i] = { fn, deps }
+      return fn
+    },
+    useMemo(fn, deps) {
+      const i = index++
+      return fn()
+    },
+  }
+  return {
+    React,
+    render(component) {
+      index = 0
+      scheduled = []
+      const tree = component()
+      for (const fn of scheduled) fn()
+      return tree
+    },
+  }
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || node === false) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return (node.children || []).map(textOf).join('')
+}
+
+function elementsOf(node, out = []) {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) elementsOf(child, out)
+    return out
+  }
+  out.push(node)
+  for (const child of node.children || []) elementsOf(child, out)
+  return out
+}
+
+function fullView() {
+  const base = { turn: 4, textVersion: 'v1' }
+  return {
+    gameId: 'g1', ...base, busy: false, coveredThrough: 4,
+    rows: [{
+      code_index: 'AM0001', time_span: '0407-10-20 09:00 ~ 0407-10-20 10:30', location: '旧城区·茶馆',
+      summary: '茶馆会面', chronicle_text: '主角在茶馆与老周会面，接下核查仓库失窃案的委托。'.repeat(12),
+    }],
+    globalState: { ...base, current_location: '城东·诊所', cur_time: '0407-10-20 10:30', prev_scene_time: '0407-10-20 09:00', elapsed_time: '1小时30分' },
+    protagonist: { ...base, char_name: '沈砚', gender_age: '男，27岁', appearance: '瘦高，左手有旧伤', occupation: '调查员', past_experience: '曾在旧档案室任职', personality: '谨慎，寡言' },
+    options: { ...base, option_1: '主角先去城东诊所', option_2: '主角留在茶馆观察', option_3: '主角安抚同行者', option_4: '主角低声试探掌柜' },
+    protagonistSkills: { ...base, rows: [{ skill_name: '野外急救', skill_type: '主动', skill_level: '熟练', effect_desc: '处理外伤' }] },
+    inventory: { ...base, rows: [{ item_name: '铜钥匙', quantity: 1, description: '旧档案室侧门钥匙', category: '关键物品' }] },
+    quests: { ...base, rows: [{ quest_name: '核查仓库失窃案', quest_type: '主线任务', issuer: '老周', detail_desc: '查明去向', current_progress: '刚接手', time_limit: '3天', reward: '', penalty: '' }] },
+    importantCharacters: { ...base, rows: [{ name: '林默', gender_age: '男/32', brief_intro: '城东诊所医师', appearance: '短发戴眼镜', key_items: '旧药箱', is_absent: '否', past_experience: '长期行医' }] },
+  }
+}
+
+test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局数据卡片可打开与取消', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  new Function('window', source)(fakeWindow)
+  assert.equal(moduleDef.id, 'shujuku')
+  const harness = createHarness()
+  const mod = moduleDef.factory(name => {
+    assert.equal(name, 'react')
+    return harness.React
+  })
+  const { Panel } = mod.__test
+  const calls = []
+  let panel = null
+  const ui = {
+    apiVersion: 2,
+    registerPanel(definition) { panel = definition },
+    async callHost(route, args) {
+      calls.push(route)
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  mod.apply({ tavernUi: ui })
+  assert.equal(panel.id, 'chronicle')
+  assert.equal(panel.title, '数据库')
+
+  let tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+  }
+  let text = textOf(tree)
+  for (const expected of ['旧城区·茶馆', '茶馆会面', '全局数据表', '城东·诊所', '主角信息表', '沈砚', '选项表', '主角先去城东诊所', '主角技能表', '野外急救', '背包物品表', '铜钥匙 ×1', '任务与事件表', '核查仓库失窃案', '重要角色表', '林默']) {
+    assert.ok(text.includes(expected), `面板应渲染 ${expected}`)
+  }
+  assert.ok(!text.includes('读取中…'))
+  assert.ok(calls.includes('shujuku/read'))
+  assert.ok(calls.includes('shujuku/settings'))
+
+  const editButton = elementsOf(tree).find(el => el.type === 'button' && textOf(el) === '编辑')
+  assert.ok(editButton, '应存在全局数据卡的编辑按钮')
+  editButton.props.onClick()
+  tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+  text = textOf(tree)
+  assert.ok(text.includes('编辑全局数据表'))
+  assert.ok(text.includes('当前地点'))
+  assert.ok(text.includes('城东诊所') || text.includes('城东·诊所'))
+  assert.ok(elementsOf(tree).filter(el => el.type === 'input').length >= 4)
+
+  const cancelButton = elementsOf(tree).find(el => el.type === 'button' && textOf(el) === '取消')
+  assert.ok(cancelButton, '应存在取消按钮')
+  cancelButton.props.onClick()
+  tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+  text = textOf(tree)
+  assert.ok(!text.includes('编辑全局数据表'))
+  assert.ok(text.includes('全局数据表（第 4 轮更新）'))
+})
