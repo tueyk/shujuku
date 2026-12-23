@@ -224,6 +224,7 @@ window.__ModuleLoader__.load({
       const skills = view?.protagonistSkills ?? null
       const inventory = view?.inventory ?? null
       const quests = view?.quests ?? null
+      const characters = view?.importantCharacters ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -802,6 +803,15 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'sj-global-label' }, quest.quest_type),
                     h('span', { className: 'sj-global-value' }, `${quest.quest_name}${quest.issuer ? `（${quest.issuer}）` : ''}${quest.current_progress ? ` · ${quest.current_progress}` : ''}${quest.time_limit ? ` · 时限：${quest.time_limit}` : ''}`))))
                 : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。'))
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, characters ? `重要角色表（第 ${characters.turn} 轮更新）` : '重要角色表'),
+              characters && characters.rows.length
+                ? h(React.Fragment, null, characters.rows.map((character, index) => h(React.Fragment, { key: `${character.name}-${index}` },
+                    h('span', { className: 'sj-global-label' }, `${character.name}${character.is_absent === '是' ? ' · 离场' : ''}`),
+                    h('span', { className: 'sj-global-value' }, `${character.brief_intro || '重要角色'}${character.gender_age ? `｜${character.gender_age}` : ''}${character.key_items ? `｜持有：${character.key_items}` : ''}`))))
+                : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。'))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
