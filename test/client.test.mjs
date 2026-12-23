@@ -58,6 +58,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('shujuku-data-export'))
   assert.ok(source.includes('当前数据已复制。'))
   assert.ok(source.includes('复制数据'))
+  assert.ok(source.includes('copyCharacterIndex'))
+  assert.ok(source.includes('角色索引已复制。'))
+  assert.ok(source.includes('复制角色索引'))
 
   const React = {
     createElement() {},

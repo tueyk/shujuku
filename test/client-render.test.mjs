@@ -164,6 +164,12 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
     assert.equal(exported.inventory.rows[0].item_name, '铜钥匙')
     assert.equal(exported.quests.rows[0].quest_name, '核查仓库失窃案')
     assert.equal(exported.importantCharacters.rows[0].name, '林默')
+
+    // 复制角色索引：姓名为普通文本，离场角色带标注，简介缺失给出占位
+    await buttonByLabel(tree, '复制角色索引').props.onClick()
+    tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+    assert.equal(copied, '- 林默：城东诊所医师')
+    assert.ok(textOf(tree).includes('角色索引已复制。'))
   } finally {
     if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
     else delete globalThis.navigator

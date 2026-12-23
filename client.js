@@ -635,6 +635,23 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const copyCharacterIndex = async () => {
+        if (!characters || characters.rows.length === 0) return
+        const text = characters.rows
+          .map(row => `- ${row.name}${row.is_absent === '是' ? '（已离场）' : ''}：${row.brief_intro || '（暂无介绍）'}`)
+          .join('\n')
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            setNotice('角色索引已复制。')
+          } else {
+            throw new Error('剪贴板不可用')
+          }
+        } catch {
+          setNotice('复制失败，请在面板中手动选择内容。')
+        }
+      }
+
       const busyAfter = !!(view?.busy)
       const statusText = !gameId
         ? '请先打开一局游戏'
@@ -966,11 +983,19 @@ window.__ModuleLoader__.load({
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
                       h('span', null, characters ? `重要角色表（第 ${characters.turn} 轮更新）` : '重要角色表'),
-                      h('button', {
-                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
-                        onClick: startCharactersEdit,
-                      }, characters ? '编辑' : '新建')),
+                      h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                        characters && characters.rows.length
+                          ? h('button', {
+                              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                              disabled: !!editing,
+                              onClick: copyCharacterIndex,
+                            }, '复制角色索引')
+                          : null,
+                        h('button', {
+                          type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                          disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                          onClick: startCharactersEdit,
+                        }, characters ? '编辑' : '新建'))),
                     characters && characters.rows.length
                       ? h(React.Fragment, null, characters.rows.map((character, index) => h(React.Fragment, { key: `${character.name}-${index}` },
                           h('span', { className: 'sj-global-label' }, `${character.name}${character.is_absent === '是' ? ' · 离场' : ''}`),
