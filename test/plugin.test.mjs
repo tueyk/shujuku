@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { apply } from '../index.mjs'
 import { RECORD_VERSION } from '../lib/chronicle.mjs'
 import { normalizeGlobalState } from '../lib/global-state.mjs'
+import { normalizeProtagonistInfo } from '../lib/protagonist.mjs'
 
 const GAME = 'g1'
 const encoder = new TextEncoder()
@@ -27,6 +28,18 @@ function globalState(overrides = {}) {
     cur_time: '0407-10-20 09:00',
     prev_scene_time: null,
     elapsed_time: '0分',
+    ...overrides,
+  }
+}
+
+function protagonist(overrides = {}) {
+  return {
+    char_name: '沈砚',
+    gender_age: '男，27岁',
+    appearance: '瘦高，左手有旧伤',
+    occupation: '调查员',
+    past_experience: '曾在旧档案室任职',
+    personality: '谨慎，寡言',
     ...overrides,
   }
 }
@@ -192,11 +205,11 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateProtagonist'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -1188,4 +1201,114 @@ test('全局数据随当前剧情线和轮次版本可见：回退、重生成�
   assert.deepEqual(v1Record.data.tables.chronicle.rows.map(item => item.code_index), ['AM0002'])
   // 两个版本各自是独立分支：都从第 2 轮已有 AM0001 接续，各自分配 AM0002
   assert.deepEqual(v2Record.data.tables.chronicle.rows.map(item => item.code_index), ['AM0002'])
+})
+
+test('主角信息表：整理同时保存，缺少时沿用上一条，编辑/删除/重置纪要不改它', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：主角在旧档案室任职后离开。', 'v1', '继续')
+  const submitted = []
+  host.setRunTask(async input => {
+    submitted.push(input)
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '建立主角信息' })],
+      global_state: globalState(),
+      protagonist: protagonist(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.ok(submitted[0].prompt.includes('主角信息表'))
+  assert.ok(submitted[0].prompt.includes('尚未建立主角信息'))
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.deepEqual(host.records[0].data.tables.protagonist, normalizeProtagonistInfo(protagonist()))
+  assert.equal(host.records[0].data.tables.globalState.current_location, '旧城区·茶馆')
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.protagonist, { turn: 2, textVersion: 'v1', ...protagonist() })
+  let logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'save' && entry.detail.includes('"protagonistName":"沈砚"')))
+
+  // 下一次整理省略 protagonist：纪要照常保存，主角信息沿用上一条可见记录
+  host.addTurn('第三轮正文：继续调查。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(3, { summary: '未提交主角信息的整理' })]))
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  assert.ok(host.calls.runTask[1].prompt.includes('人物名称：沈砚'))
+  assert.ok(host.calls.runTask[1].prompt.includes('过往经历：曾在旧档案室任职'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.protagonist.turn, 2)
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+
+  // 编辑/删除纪要、重置纪要都不改主角信息
+  await callHost(host, 'update', { gameId: GAME, codeIndex: 'AM0001', patch: { summary: '改过的第一条' } })
+  const edited = host.records.find(record => record.turn === 2)
+  assert.equal(edited.data.tables.globalState.current_location, '旧城区·茶馆')
+  assert.equal(edited.data.tables.protagonist.char_name, '沈砚')
+  await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0002' })
+  await callHost(host, 'reset', { gameId: GAME })
+  const resetRecord = host.records.find(record => record.turn === 2)
+  assert.equal(resetRecord.data.tables.chronicle.throughTurn, 0)
+  assert.equal(resetRecord.data.tables.protagonist.char_name, '沈砚')
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.protagonist.turn, 2)
+  assert.equal(view.protagonist.occupation, '调查员')
+})
+
+test('手动编辑主角信息表：保留同轮纪要与其它表，校验失败不写入；无数据可新建', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '同时保存三张表' })],
+      global_state: globalState(),
+      protagonist: protagonist(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+
+  assert.deepEqual(await callHost(host, 'updateProtagonist', {
+    gameId: GAME,
+    patch: { occupation: '档案馆顾问', past_experience: '离开旧档案室后成为顾问' },
+  }), { ok: true })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.protagonist.past_experience, '离开旧档案室后成为顾问')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  assert.equal(view.protagonist.personality, '谨慎，寡言')
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.kind, 'shujuku-data')
+  assert.equal(record.data.tables.chronicle.rows[0].summary, '同时保存三张表')
+  assert.equal(record.data.tables.globalState.cur_time, '0407-10-20 09:00')
+  assert.equal(record.data.tables.protagonist.occupation, '档案馆顾问')
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'updateProtagonist', { gameId: GAME, patch: { char_name: '   ' } }), /人物名称不能为空/)
+  await assert.rejects(callHost(host, 'updateProtagonist', { gameId: GAME, patch: { past_experience: '甲'.repeat(301) } }), /过往经历不能超过 300 字/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'protagonist' && entry.level === 'info' && entry.message === '主角信息已保存'))
+  assert.ok(logs.some(entry => entry.stage === 'protagonist' && entry.level === 'error' && entry.message === '保存主角信息失败'))
+
+  // 同一轮没有纪要与全局数据时，也可先保存纯主角信息信封
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host2, 'updateProtagonist', { gameId: GAME, patch: protagonist() }), { ok: true })
+  const view2 = await callHost(host2, 'read', { gameId: GAME })
+  assert.deepEqual(view2.rows, [])
+  assert.equal(view2.coveredThrough, 0)
+  assert.equal(view2.globalState, null)
+  assert.equal(view2.protagonist.turn, 2)
+  assert.equal(view2.protagonist.char_name, '沈砚')
+  assert.equal(host2.records[0].data.kind, 'shujuku-data')
+  assert.equal(host2.records[0].data.tables.chronicle, undefined)
+  assert.equal(host2.records[0].data.tables.protagonist.occupation, '调查员')
 })

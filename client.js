@@ -112,6 +112,7 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
       const [globalDraft, setGlobalDraft] = React.useState(null)
+      const [protagonistDraft, setProtagonistDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -190,6 +191,7 @@ window.__ModuleLoader__.load({
         setEditing(null)
         setDraft(null)
         setGlobalDraft(null)
+        setProtagonistDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -209,6 +211,7 @@ window.__ModuleLoader__.load({
       const coveredThrough = Number(view?.coveredThrough) || 0
       const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
       const globalState = view?.globalState ?? null
+      const protagonist = view?.protagonist ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -262,23 +265,46 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const startProtagonistEdit = () => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__protagonist__')
+        setProtagonistDraft(protagonist
+          ? {
+              char_name: protagonist.char_name,
+              gender_age: protagonist.gender_age,
+              appearance: protagonist.appearance,
+              occupation: protagonist.occupation,
+              past_experience: protagonist.past_experience,
+              personality: protagonist.personality,
+            }
+          : { char_name: '', gender_age: '', appearance: '', occupation: '', past_experience: '', personality: '' })
+        setError('')
+        setNotice('')
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
         setDraft(null)
         setGlobalDraft(null)
+        setProtagonistDraft(null)
       }
 
       const saveEdit = async () => {
         if (!gameId || !editing || saving) return
         const editingGlobal = editing === '__global__'
-        if (editingGlobal ? !globalDraft : !draft) return
+        const editingProtagonist = editing === '__protagonist__'
+        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
         try {
           if (editingGlobal) {
             await call(ui, 'updateGlobal', { gameId, patch: { ...globalDraft } })
+          } else if (editingProtagonist) {
+            await call(ui, 'updateProtagonist', { gameId, patch: { ...protagonistDraft } })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
           }
@@ -286,7 +312,8 @@ window.__ModuleLoader__.load({
           setEditing(null)
           setDraft(null)
           setGlobalDraft(null)
-          setNotice(editingGlobal ? '全局数据已保存。' : '已保存。')
+          setProtagonistDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -456,6 +483,13 @@ window.__ModuleLoader__.load({
           onChange: event => setGlobalDraft(prev => ({ ...prev, [key]: event.target.value })),
         }))
 
+      const renderProtagonistField = (key, label, placeholder) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
+        h('span', { className: 'sj-label' }, label),
+        h('input', {
+          className: 'sj-input', type: 'text', value: protagonistDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving,
+          onChange: event => setProtagonistDraft(prev => ({ ...prev, [key]: event.target.value })),
+        }))
+
       return h('div', { className: 'sj-panel' },
         h('style', null, CSS),
         h('div', { className: 'sj-head' },
@@ -511,6 +545,44 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-label' }, '经过的时间'),
                           h('span', { className: 'sj-global-value' }, globalState.elapsed_time))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成全局数据，可点「新建」手工填写。')))
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              editing === '__protagonist__' && protagonistDraft
+                ? h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title' }, '编辑主角信息表'),
+                    renderProtagonistField('char_name', '人物名称', '必填'),
+                    renderProtagonistField('gender_age', '性别/年龄', '可留空'),
+                    renderProtagonistField('appearance', '外貌特征', '客观简明，可留空'),
+                    renderProtagonistField('occupation', '职业/身份', '可留空'),
+                    renderProtagonistField('past_experience', '过往经历', '不超过 300 字，可留空'),
+                    renderProtagonistField('personality', '性格特点', '可留空'),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, protagonist ? `主角信息表（第 ${protagonist.turn} 轮更新）` : '主角信息表'),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startProtagonistEdit,
+                      }, protagonist ? '编辑' : '新建')),
+                    protagonist
+                      ? h(React.Fragment, null,
+                          h('span', { className: 'sj-global-label' }, '人物名称'),
+                          h('span', { className: 'sj-global-value' }, protagonist.char_name),
+                          h('span', { className: 'sj-global-label' }, '性别/年龄'),
+                          h('span', { className: 'sj-global-value' }, protagonist.gender_age || '—'),
+                          h('span', { className: 'sj-global-label' }, '外貌特征'),
+                          h('span', { className: 'sj-global-value' }, protagonist.appearance || '—'),
+                          h('span', { className: 'sj-global-label' }, '职业/身份'),
+                          h('span', { className: 'sj-global-value' }, protagonist.occupation || '—'),
+                          h('span', { className: 'sj-global-label' }, '过往经历'),
+                          h('span', { className: 'sj-global-value' }, protagonist.past_experience || '—'),
+                          h('span', { className: 'sj-global-label' }, '性格特点'),
+                          h('span', { className: 'sj-global-value' }, protagonist.personality || '—'))
+                      : h('div', { className: 'sj-global-empty' }, '尚未生成主角信息，可点「新建」手工填写。')))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {

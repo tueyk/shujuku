@@ -232,6 +232,9 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(prompt.includes('全局数据表'))
   assert.ok(prompt.includes('尚未建立全局状态'))
   assert.ok(prompt.includes('global_state'))
+  assert.ok(prompt.includes('主角信息表'))
+  assert.ok(prompt.includes('尚未建立主角信息'))
+  assert.ok(prompt.includes('protagonist'))
   const withGlobal = buildSummaryPrompt({
     rows,
     storyTurns: [{ turn: 7, input: '继续前行', text: '主角走向城东。' }],
@@ -250,7 +253,11 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   for (const key of ['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time']) {
     assert.ok(schema.properties.global_state.properties[key])
   }
-  assert.deepEqual(schema.required, ['rows', 'global_state'])
+  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist'])
+  assert.equal(schema.properties.protagonist.type, 'object')
+  for (const key of ['char_name', 'gender_age', 'appearance', 'occupation', 'past_experience', 'personality']) {
+    assert.ok(schema.properties.protagonist.properties[key])
+  }
 })
 
 test('64 KB 测算：单条 480 字增量远低于上限，整表快照累计后会超限', () => {
