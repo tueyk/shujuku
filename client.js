@@ -1113,6 +1113,19 @@ window.__ModuleLoader__.load({
             }, summarizing ? '正在整理…' : '整理纪要'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
+        confirmReset
+          ? h('div', { className: 'sj-box sj-confirm' },
+              h('div', null, confirmReset === 'database'
+                ? '将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支与每轮自动整理设置不受影响；清空后旧数据不可恢复。'
+                : '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
+              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
+                }, '取消'),
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
+                }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
+          : null,
         view
           ? h('div', { className: 'sj-global' },
               editing === '__global__' && globalDraft
@@ -1484,19 +1497,6 @@ window.__ModuleLoader__.load({
                     ? '每轮结束自动整理，开启时会补整理待整理剧情；完成后自动刷新面板，失败不自动重试，可查看调试日志或手动整理。'
                     : '默认关闭；开启后会补整理待整理剧情，并在每轮结束自动调用后台模型整理新增剧情。')
                 : '尚未读取到设置，可点「刷新」重试。'))),
-        confirmReset
-          ? h('div', { className: 'sj-box sj-confirm' },
-              h('div', null, confirmReset === 'database'
-                ? '将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支与每轮自动整理设置不受影响；清空后旧数据不可恢复。'
-                : '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
-              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
-                h('button', {
-                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
-                }, '取消'),
-                h('button', {
-                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
-                }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
-          : null,
         loading
           ? h('div', { className: 'sj-empty' }, '读取中…')
           : rows.length === 0
