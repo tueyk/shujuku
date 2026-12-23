@@ -244,6 +244,9 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(prompt.includes('背包物品表'))
   assert.ok(prompt.includes('尚未记录背包物品'))
   assert.ok(prompt.includes('inventory'))
+  assert.ok(prompt.includes('任务与事件表'))
+  assert.ok(prompt.includes('尚未记录任务与事件'))
+  assert.ok(prompt.includes('quests'))
   const withGlobal = buildSummaryPrompt({
     rows,
     storyTurns: [{ turn: 7, input: '继续前行', text: '主角走向城东。' }],
@@ -262,7 +265,7 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   for (const key of ['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time']) {
     assert.ok(schema.properties.global_state.properties[key])
   }
-  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist', 'options', 'protagonist_skills', 'inventory'])
+  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist', 'options', 'protagonist_skills', 'inventory', 'quests'])
   assert.equal(schema.properties.protagonist_skills.type, 'array')
   for (const key of ['skill_name', 'skill_type', 'skill_level', 'effect_desc']) {
     assert.ok(schema.properties.protagonist_skills.items.properties[key])
@@ -273,6 +276,11 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
     assert.ok(schema.properties.inventory.items.properties[key])
   }
   assert.equal(schema.properties.inventory.items.properties.quantity.type, 'integer')
+  assert.equal(schema.properties.quests.type, 'array')
+  for (const key of ['quest_name', 'quest_type', 'issuer', 'detail_desc', 'current_progress', 'time_limit', 'reward', 'penalty']) {
+    assert.ok(schema.properties.quests.items.properties[key])
+  }
+  assert.deepEqual(schema.properties.quests.items.properties.quest_type.enum, ['主线任务', '支线任务'])
   assert.equal(schema.properties.options.type, 'object')
   for (const key of ['option_1', 'option_2', 'option_3', 'option_4']) {
     assert.ok(schema.properties.options.properties[key])

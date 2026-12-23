@@ -7,6 +7,7 @@ import { normalizeProtagonistInfo } from '../lib/protagonist.mjs'
 import { normalizeOptionsInfo } from '../lib/options.mjs'
 import { normalizeProtagonistSkills } from '../lib/skills.mjs'
 import { normalizeInventory } from '../lib/inventory.mjs'
+import { normalizeQuests } from '../lib/quests.mjs'
 
 const GAME = 'g1'
 const encoder = new TextEncoder()
@@ -68,6 +69,16 @@ function inventory() {
   return [
     { item_name: '急救绷带', quantity: 3, description: '处理外伤的基础用品', category: '消耗品' },
     { item_name: '铜钥匙', quantity: 1, description: '旧档案室侧门钥匙', category: '关键物品' },
+  ]
+}
+
+function quests() {
+  return [
+    {
+      quest_name: '核查仓库失窃案', quest_type: '主线任务', issuer: '老周',
+      detail_desc: '查明城东仓库物资去向', current_progress: '刚接手', time_limit: '3天', reward: '', penalty: '',
+    },
+    { quest_name: '打听旧账册缺页', quest_type: '支线任务' },
   ]
 }
 
@@ -236,7 +247,7 @@ test('apply 注册处理函数与 turnSection，新对局读取为空', async ()
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -1709,4 +1720,74 @@ test('手动编辑背包物品表：完整替换、保留同轮纪要与其它�
   assert.equal(host2.records[0].data.kind, 'shujuku-data')
   assert.equal(host2.records[0].data.tables.chronicle, undefined)
   assert.equal(host2.records[0].data.tables.inventory.rows.length, 1)
+})
+
+test('任务与事件表：整理时校验并保存完整列表，省略沿用上一条，空数组清空；编辑/删除/重置纪要不改它', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：老周委托核查仓库失窃案，又听说账册缺页。', 'v1', '继续')
+  let runs = 0
+  host.setRunTask(async input => {
+    runs += 1
+    const tool = input.tools[0]
+    if (runs === 1) {
+      const bad = await tool.execute({
+        rows: [fields(2, { summary: '非法任务' })],
+        quests: [{ quest_name: '核查仓库失窃案', quest_type: '日常任务' }],
+      })
+      assert.equal(bad.ok, false)
+      assert.match(bad.error, /只能是“主线任务”或“支线任务”/)
+      const good = await tool.execute({
+        rows: [fields(2, { summary: '记下任务' })],
+        quests: quests(),
+      })
+      assert.equal(good.ok, true)
+    } else if (runs === 2) {
+      const result = await tool.execute({ rows: [fields(3, { summary: '未提交任务快照' })] })
+      assert.equal(result.ok, true)
+    } else {
+      const result = await tool.execute({ rows: [fields(4, { summary: '任务全部完结' })], quests: [] })
+      assert.equal(result.ok, true)
+    }
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  assert.ok(host.calls.runTask[0].prompt.includes('任务与事件表'))
+  assert.ok(host.calls.runTask[0].prompt.includes('尚未记录任务与事件'))
+  assert.ok(host.calls.runTask[0].prompt.includes('quests'))
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.deepEqual(host.records[0].data.tables.quests, normalizeQuests(quests()))
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.quests.turn, 2)
+  assert.deepEqual(view.quests.rows, normalizeQuests(quests()).rows)
+  let logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'tool' && entry.level === 'warn' && entry.detail.includes('只能是“主线任务”或“支线任务”')))
+  assert.ok(logs.some(entry => entry.stage === 'save' && entry.detail.includes('"questsCount":2')))
+
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  assert.ok(host.calls.runTask[1].prompt.includes('已有任务'))
+  assert.ok(host.calls.runTask[1].prompt.includes('[主线任务] 核查仓库失窃案'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.quests.turn, 2)
+  assert.equal(view.quests.rows.length, 2)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 4 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.quests.turn, 4)
+  assert.deepEqual(view.quests.rows, [])
+  logs = (await callHost(host, 'logs', { limit: 200 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'save' && entry.detail.includes('"questsCount":0')))
+
+  await callHost(host, 'update', { gameId: GAME, codeIndex: 'AM0001', patch: { summary: '改过的第一条' } })
+  assert.equal(host.records.find(record => record.turn === 2).data.tables.quests.rows.length, 2)
+  await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0002' })
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.quests.turn, 4)
+  assert.deepEqual(view.quests.rows, [])
+  assert.equal(host.records.find(record => record.turn === 2).data.tables.quests.rows.length, 2)
 })

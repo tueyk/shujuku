@@ -223,6 +223,7 @@ window.__ModuleLoader__.load({
       const options = view?.options ?? null
       const skills = view?.protagonistSkills ?? null
       const inventory = view?.inventory ?? null
+      const quests = view?.quests ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -792,6 +793,15 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-label' }, item.category || '物品'),
                           h('span', { className: 'sj-global-value' }, `${item.item_name} ×${item.quantity}${item.description ? ` — ${item.description}` : ''}`))))
                       : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。')))
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, quests ? `任务与事件表（第 ${quests.turn} 轮更新）` : '任务与事件表'),
+              quests && quests.rows.length
+                ? h(React.Fragment, null, quests.rows.map((quest, index) => h(React.Fragment, { key: `${quest.quest_name}-${index}` },
+                    h('span', { className: 'sj-global-label' }, quest.quest_type),
+                    h('span', { className: 'sj-global-value' }, `${quest.quest_name}${quest.issuer ? `（${quest.issuer}）` : ''}${quest.current_progress ? ` · ${quest.current_progress}` : ''}${quest.time_limit ? ` · 时限：${quest.time_limit}` : ''}`))))
+                : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。'))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
