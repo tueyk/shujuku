@@ -2181,3 +2181,108 @@ test('八张表快照随当前剧情线与轮次版本可见：回退读第2轮�
   assert.equal(view.importantCharacters.rows[0].is_absent, '是')
   assert.deepEqual(view.rows.map(item => item.summary), ['第2轮-v1', '第3轮-v1'])
 })
+
+test('自动整理跨回合：省略表的回合沿用快照，手工维护后下一轮自动整理带入新值，回退恢复', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  host.addTurn('第二轮正文：茶馆会面。', 'v1', '继续')
+  let runs = 0
+  host.setRunTask(async input => {
+    runs += 1
+    const tool = input.tools[0]
+    const result = runs === 1
+      ? await tool.execute({
+          rows: [fields(2, { summary: '第二轮纪要' })],
+          global_state: globalState(), protagonist: protagonist(), options: options(),
+          protagonist_skills: skills(), inventory: inventory(), quests: quests(), important_characters: characters(),
+        })
+      : await tool.execute({ rows: [fields(host.state.turn, { summary: `第${host.state.turn}轮纪要` })] })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: 'ok' }
+  })
+  await host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  assert.equal(runs, 1)
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.protagonist.turn, 2)
+  assert.equal(view.options.turn, 2)
+  assert.equal(view.protagonistSkills.turn, 2)
+  assert.equal(view.inventory.turn, 2)
+  assert.equal(view.quests.turn, 2)
+  assert.equal(view.importantCharacters.turn, 2)
+
+  // 第三轮自动整理：模型只交纪要，提示词仍带全部表的上一轮值，视图沿用第 2 轮快照
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  await host.triggerSettled({ turn: 3, textVersion: 'v1' })
+  assert.equal(runs, 2)
+  const prompt3 = host.calls.runTask[1].prompt
+  for (const text of ['当前地点：旧城区·茶馆', '人物名称：沈砚', '已有选项', '过目不忘', '铜钥匙 ×1', '核查仓库失窃案', '林默']) {
+    assert.ok(prompt3.includes(text), `第三轮整理提示词应包含 ${text}`)
+  }
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+  assert.equal(view.coveredThrough, 3)
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.protagonist.turn, 2)
+  assert.equal(view.options.turn, 2)
+  assert.equal(view.protagonistSkills.turn, 2)
+  assert.equal(view.inventory.turn, 2)
+  assert.equal(view.quests.turn, 2)
+  assert.equal(view.importantCharacters.turn, 2)
+
+  // 第三轮手工维护七张非纪要表：保存到第 3 轮信封
+  await callHost(host, 'updateGlobal', { gameId: GAME, patch: { current_location: '城东·诊所' } })
+  await callHost(host, 'updateProtagonist', { gameId: GAME, patch: { occupation: '档案馆顾问' } })
+  await callHost(host, 'updateOptions', { gameId: GAME, patch: { option_1: '主角前往城东诊所' } })
+  await callHost(host, 'updateSkills', { gameId: GAME, rows: [skills()[1]] })
+  await callHost(host, 'updateInventory', { gameId: GAME, rows: [inventory()[1]] })
+  await callHost(host, 'updateQuests', { gameId: GAME, rows: [{ ...quests()[0], current_progress: '已取得值班记录' }] })
+  await callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ ...characters()[0], is_absent: '是' }] })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.coveredThrough, 3)
+  assert.equal(view.globalState.turn, 3)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.options.option_1, '主角前往城东诊所')
+  assert.deepEqual(view.protagonistSkills.rows, [skills()[1]])
+  assert.deepEqual(view.inventory.rows.map(item => item.item_name), ['铜钥匙'])
+  assert.equal(view.quests.rows[0].current_progress, '已取得值班记录')
+  assert.equal(view.importantCharacters.rows[0].is_absent, '是')
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+
+  // 第四轮自动整理：模型仍只交纪要，提示词带入第 3 轮手工维护后的值，快照继续沿用第 3 轮
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  await host.triggerSettled({ turn: 4, textVersion: 'v1' })
+  assert.equal(runs, 3)
+  const prompt4 = host.calls.runTask[2].prompt
+  for (const text of ['当前地点：城东·诊所', '职业/身份：档案馆顾问', '主角前往城东诊所', '过目不忘', '铜钥匙 ×1', '已取得值班记录', '林默']) {
+    assert.ok(prompt4.includes(text), `第四轮整理提示词应包含 ${text}`)
+  }
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002', 'AM0003'])
+  assert.equal(view.coveredThrough, 4)
+  assert.equal(view.globalState.turn, 3)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.options.option_1, '主角前往城东诊所')
+  assert.deepEqual(view.protagonistSkills.rows, [skills()[1]])
+  assert.deepEqual(view.inventory.rows.map(item => item.item_name), ['铜钥匙'])
+  assert.equal(view.quests.rows[0].current_progress, '已取得值班记录')
+  assert.equal(view.importantCharacters.rows[0].is_absent, '是')
+
+  // 回退到第 2 轮：自动整理、手工维护与第 3/4 轮记录全部不可见，回到第 2 轮八表状态
+  host.state.turn = 2
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.coveredThrough, 2)
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(view.protagonist.occupation, '调查员')
+  assert.equal(view.options.option_1, options().option_1)
+  assert.equal(view.protagonistSkills.rows.length, 2)
+  assert.equal(view.inventory.rows.length, 2)
+  assert.equal(view.quests.rows.length, 2)
+  assert.equal(view.importantCharacters.rows.length, 2)
+  assert.equal(view.importantCharacters.rows[0].is_absent, '否')
+})
