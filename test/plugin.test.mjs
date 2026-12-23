@@ -479,6 +479,41 @@ test('turnSection 注入：有纪要时返回纪要文本，无纪要或读取�
   assert.equal(await host.turnSectionDef.text({ gameId: 'missing', turn: 1 }), '')
 })
 
+test('turnSection 注入重要角色：与纪要合并输出不超过 8000 字；重置纪要后仍注入角色', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '带重要角色的注入' })],
+      important_characters: characters(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  let text = await host.turnSectionDef.text({ gameId: GAME, turn: 3 })
+  assert.ok(text.includes('【龙血玄黄·纪要表】'))
+  assert.ok(text.includes('【龙血玄黄·重要角色表】'))
+  assert.ok(text.includes('林默'))
+  assert.ok(text.includes('城东诊所医师'))
+  assert.ok(text.includes('带重要角色的注入'))
+  assert.ok(text.length <= 8000)
+  assert.ok(text.indexOf('【龙血玄黄·纪要表】') < text.indexOf('【龙血玄黄·重要角色表】'))
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'inject' && entry.detail.includes('"characters":2')))
+
+  // 重置纪要只清空纪要与进度；重要角色表仍保留并继续注入，且不再出现纪要标题
+  await callHost(host, 'reset', { gameId: GAME })
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.importantCharacters.rows.length, 2)
+  text = await host.turnSectionDef.text({ gameId: GAME, turn: 3 })
+  assert.ok(!text.includes('【龙血玄黄·纪要表】'))
+  assert.ok(text.includes('【龙血玄黄·重要角色表】'))
+  assert.ok(text.includes('周伯'))
+  assert.ok(text.length <= 8000)
+})
+
 test('宿主缺少按轮分页能力时给出明确错误，注入返回空串', async () => {
   const host = createFakeHost({ turnDataPage: false })
   await assert.rejects(callHost(host, 'read', { gameId: GAME }), /未开放按轮分页数据接口/)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CHARACTERS_KIND, currentImportantCharactersFromHost, normalizeImportantCharacters, validateImportantCharacters } from '../lib/characters.mjs'
+import { CHARACTERS_KIND, currentImportantCharactersFromHost, normalizeImportantCharacters, renderImportantCharactersSection, validateImportantCharacters } from '../lib/characters.mjs'
 import { packTurnData } from '../lib/storage.mjs'
 
 const legacy = { version: 1, kind: 'chronicle-delta', throughTurn: 2, rows: [] }
@@ -51,4 +51,27 @@ test('当前重要角色取当前剧情线最高轮次快照，没有时为 null
   assert.equal(current.rows.length, 1)
   assert.equal(current.rows[0].is_absent, '是')
   assert.equal(current.rows[0].past_experience, '协助主角脱险后暂离城东。')
+})
+
+test('重要角色注入段落：标题、在离场与字段渲染，最多 20 名与 2000 字并标注未列条数', () => {
+  assert.equal(renderImportantCharactersSection([]), '')
+  assert.equal(renderImportantCharactersSection(null), '')
+  const rows = normalizeImportantCharacters(characters()).rows
+  const text = renderImportantCharactersSection(rows)
+  assert.ok(text.includes('【龙血玄黄·重要角色表】'))
+  assert.ok(text.includes('- 林默｜城东诊所医师｜男/32｜外貌：短发戴眼镜，穿浅灰外套｜持有：旧药箱;诊所钥匙｜经历：长期在城东行医。'))
+  assert.ok(text.includes('- 周伯｜茶馆掌柜'))
+  assert.ok(!text.includes('（另有'))
+  assert.ok(text.length <= 2000)
+  const many = Array.from({ length: 25 }, (_, i) => ({ name: `角色${i}`, brief_intro: `简介${i}` }))
+  const truncated = renderImportantCharactersSection(many)
+  assert.ok(truncated.length <= 2000)
+  assert.ok(truncated.includes('（另有 '))
+  assert.ok(truncated.includes('名重要角色未列出'))
+  assert.ok(!truncated.includes('角色24'))
+  const long = Array.from({ length: 8 }, (_, i) => ({ name: `长名${i}`, past_experience: '甲'.repeat(300) }))
+  const longText = renderImportantCharactersSection(long)
+  assert.ok(longText.length <= 2000)
+  assert.ok(longText.includes('（另有 '))
+  assert.equal(renderImportantCharactersSection([{ name: '过长的角色', past_experience: '甲'.repeat(3000) }]), '')
 })
