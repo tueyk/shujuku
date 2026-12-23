@@ -61,6 +61,8 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('copyCharacterIndex'))
   assert.ok(source.includes('角色索引已复制。'))
   assert.ok(source.includes('复制角色索引'))
+  assert.ok(source.includes('copyRow'))
+  assert.ok(source.includes('已复制 ${row.code_index}。'))
 
   const React = {
     createElement() {},

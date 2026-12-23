@@ -652,6 +652,20 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const copyRow = async row => {
+        const text = `[${row.code_index}] ${row.time_span}｜${row.location}\n概览：${row.summary}\n正文：${row.chronicle_text}`
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            setNotice(`已复制 ${row.code_index}。`)
+          } else {
+            throw new Error('剪贴板不可用')
+          }
+        } catch {
+          setNotice('复制失败，请在面板中手动选择内容。')
+        }
+      }
+
       const busyAfter = !!(view?.busy)
       const statusText = !gameId
         ? '请先打开一局游戏'
@@ -1057,6 +1071,11 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'sj-line' }, h('span', { className: 'sj-label' }, '概览'), row.summary),
                         h('div', { className: 'sj-body' }, row.chronicle_text),
                         h('div', { className: 'sj-actions' },
+                          h('button', {
+                            type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                            disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                            onClick: () => copyRow(row),
+                          }, '复制'),
                           h('button', {
                             type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                             disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,

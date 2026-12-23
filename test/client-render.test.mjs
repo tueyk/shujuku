@@ -170,6 +170,12 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
     tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
     assert.equal(copied, '- 林默：城东诊所医师')
     assert.ok(textOf(tree).includes('角色索引已复制。'))
+
+    // 复制单条纪要：固定格式包含编码、时间、地点、概览与正文
+    await buttonByLabel(tree, '复制').props.onClick()
+    tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+    assert.ok(copied.startsWith('[AM0001] 0407-10-20 09:00 ~ 0407-10-20 10:30｜旧城区·茶馆\n概览：茶馆会面\n正文：主角在茶馆'))
+    assert.ok(textOf(tree).includes('已复制 AM0001。'))
   } finally {
     if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
     else delete globalThis.navigator
