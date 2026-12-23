@@ -138,6 +138,37 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
   assert.ok(calls.includes('shujuku/read'))
   assert.ok(calls.includes('shujuku/settings'))
 
+  // 复制当前数据：导出 schema、轮次进度与八张表当前可见快照
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let copied = ''
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, writable: true,
+    value: { clipboard: { async writeText(text) { copied = text } } },
+  })
+  try {
+    await buttonByLabel(tree, '复制数据').props.onClick()
+    tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+    assert.ok(textOf(tree).includes('当前数据已复制。'))
+    const exported = JSON.parse(copied)
+    assert.equal(exported.schema, 'shujuku-data-export')
+    assert.equal(exported.version, 1)
+    assert.equal(exported.gameId, 'g1')
+    assert.equal(exported.turn, 4)
+    assert.equal(exported.coveredThrough, 4)
+    assert.deepEqual(exported.rows.map(row => row.code_index), ['AM0001'])
+    assert.equal(exported.rows[0].summary, '茶馆会面')
+    assert.equal(exported.globalState.current_location, '城东·诊所')
+    assert.equal(exported.protagonist.char_name, '沈砚')
+    assert.equal(exported.options.option_1, '主角先去城东诊所')
+    assert.equal(exported.protagonistSkills.rows[0].skill_name, '野外急救')
+    assert.equal(exported.inventory.rows[0].item_name, '铜钥匙')
+    assert.equal(exported.quests.rows[0].quest_name, '核查仓库失窃案')
+    assert.equal(exported.importantCharacters.rows[0].name, '林默')
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+  }
+
   const editButton = elementsOf(tree).find(el => el.type === 'button' && textOf(el) === '编辑')
   assert.ok(editButton, '应存在全局数据卡的编辑按钮')
   editButton.props.onClick()

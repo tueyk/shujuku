@@ -598,6 +598,43 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const copyData = async () => {
+        if (!view) return
+        const payload = {
+          schema: 'shujuku-data-export',
+          version: 1,
+          gameId: gameId || null,
+          turn: currentTurn,
+          textVersion: view.textVersion || '',
+          coveredThrough,
+          rows: rows.map(row => ({
+            code_index: row.code_index,
+            time_span: row.time_span,
+            location: row.location,
+            summary: row.summary,
+            chronicle_text: row.chronicle_text,
+          })),
+          globalState: globalState ? { ...globalState } : null,
+          protagonist: protagonist ? { ...protagonist } : null,
+          options: options ? { ...options } : null,
+          protagonistSkills: skills ? { ...skills, rows: skills.rows.map(row => ({ ...row })) } : null,
+          inventory: inventory ? { ...inventory, rows: inventory.rows.map(row => ({ ...row })) } : null,
+          quests: quests ? { ...quests, rows: quests.rows.map(row => ({ ...row })) } : null,
+          importantCharacters: characters ? { ...characters, rows: characters.rows.map(row => ({ ...row })) } : null,
+        }
+        const text = JSON.stringify(payload, null, 2)
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            setNotice('当前数据已复制。')
+          } else {
+            throw new Error('剪贴板不可用')
+          }
+        } catch {
+          setNotice('复制失败，请在面板中手动选择内容。')
+        }
+      }
+
       const busyAfter = !!(view?.busy)
       const statusText = !gameId
         ? '请先打开一局游戏'
@@ -645,6 +682,11 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sj-title' }, '纪要表'),
             h('div', { className: 'sj-meta' }, statusText)),
           h('div', { className: 'sj-head-actions' },
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+              disabled: !view || loading || !!editing,
+              onClick: copyData,
+            }, '复制数据'),
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !gameId || loading || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset,
