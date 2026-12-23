@@ -49,6 +49,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('重要角色表'))
   assert.ok(source.includes('尚未生成重要角色'))
   assert.ok(source.includes('character.is_absent'))
+  assert.ok(source.includes("call(ui, 'updateQuests'"))
+  assert.ok(source.includes('编辑任务与事件表'))
+  assert.ok(source.includes('添加任务'))
 
   const React = {
     createElement() {},

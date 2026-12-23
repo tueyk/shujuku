@@ -118,6 +118,7 @@ window.__ModuleLoader__.load({
       const [optionsDraft, setOptionsDraft] = React.useState(null)
       const [skillsDraft, setSkillsDraft] = React.useState(null)
       const [inventoryDraft, setInventoryDraft] = React.useState(null)
+      const [questsDraft, setQuestsDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -200,6 +201,7 @@ window.__ModuleLoader__.load({
         setOptionsDraft(null)
         setSkillsDraft(null)
         setInventoryDraft(null)
+        setQuestsDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -329,6 +331,20 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const startQuestsEdit = () => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__quests__')
+        setQuestsDraft(quests ? quests.rows.map(row => ({ ...row })) : [])
+        setError('')
+        setNotice('')
+      }
+
+      const updateQuestDraft = (index, key, value) => {
+        setQuestsDraft(prev => prev.map((item, i) => i === index ? { ...item, [key]: value } : item))
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
@@ -338,6 +354,7 @@ window.__ModuleLoader__.load({
         setOptionsDraft(null)
         setSkillsDraft(null)
         setInventoryDraft(null)
+        setQuestsDraft(null)
       }
 
       const saveEdit = async () => {
@@ -347,7 +364,8 @@ window.__ModuleLoader__.load({
         const editingOptions = editing === '__options__'
         const editingSkills = editing === '__skills__'
         const editingInventory = editing === '__inventory__'
-        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : editingInventory ? !Array.isArray(inventoryDraft) : !draft) return
+        const editingQuests = editing === '__quests__'
+        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : editingInventory ? !Array.isArray(inventoryDraft) : editingQuests ? !Array.isArray(questsDraft) : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
@@ -378,6 +396,20 @@ window.__ModuleLoader__.load({
                 category: row.category ?? '',
               })),
             })
+          } else if (editingQuests) {
+            await call(ui, 'updateQuests', {
+              gameId,
+              rows: questsDraft.map(row => ({
+                quest_name: row.quest_name ?? '',
+                quest_type: row.quest_type ?? '主线任务',
+                issuer: row.issuer ?? '',
+                detail_desc: row.detail_desc ?? '',
+                current_progress: row.current_progress ?? '',
+                time_limit: row.time_limit ?? '',
+                reward: row.reward ?? '',
+                penalty: row.penalty ?? '',
+              })),
+            })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
           }
@@ -389,7 +421,8 @@ window.__ModuleLoader__.load({
           setOptionsDraft(null)
           setSkillsDraft(null)
           setInventoryDraft(null)
-          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : editingInventory ? '背包物品已保存。' : '已保存。')
+          setQuestsDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : editingInventory ? '背包物品已保存。' : editingQuests ? '任务与事件已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -797,12 +830,41 @@ window.__ModuleLoader__.load({
           : null,
         view
           ? h('div', { className: 'sj-global' },
-              h('div', { className: 'sj-global-title' }, quests ? `任务与事件表（第 ${quests.turn} 轮更新）` : '任务与事件表'),
-              quests && quests.rows.length
-                ? h(React.Fragment, null, quests.rows.map((quest, index) => h(React.Fragment, { key: `${quest.quest_name}-${index}` },
-                    h('span', { className: 'sj-global-label' }, quest.quest_type),
-                    h('span', { className: 'sj-global-value' }, `${quest.quest_name}${quest.issuer ? `（${quest.issuer}）` : ''}${quest.current_progress ? ` · ${quest.current_progress}` : ''}${quest.time_limit ? ` · 时限：${quest.time_limit}` : ''}`))))
-                : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。'))
+              editing === '__quests__' && Array.isArray(questsDraft)
+                ? h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title' }, '编辑任务与事件表'),
+                    questsDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无任务，点「添加任务」新增。') : null,
+                    questsDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
+                      h('input', { className: 'sj-input', placeholder: '任务名称（必填）', value: row.quest_name ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'quest_name', event.target.value) }),
+                      h('select', { className: 'sj-input', value: row.quest_type ?? '主线任务', disabled: saving, onChange: event => updateQuestDraft(index, 'quest_type', event.target.value) },
+                        h('option', { value: '主线任务' }, '主线任务'), h('option', { value: '支线任务' }, '支线任务')),
+                      h('input', { className: 'sj-input', placeholder: '发布者', value: row.issuer ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'issuer', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '详细描述（目标与要求）', value: row.detail_desc ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'detail_desc', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '当前进度', value: row.current_progress ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'current_progress', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '任务时限', value: row.time_limit ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'time_limit', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '奖励', value: row.reward ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'reward', event.target.value) }),
+                      h('input', { className: 'sj-input', placeholder: '惩罚', value: row.penalty ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'penalty', event.target.value) }),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: () => setQuestsDraft(prev => prev.filter((_, i) => i !== index)) }, '移除'))),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                        onClick: () => setQuestsDraft(prev => [...prev, { quest_name: '', quest_type: '主线任务', issuer: '', detail_desc: '', current_progress: '', time_limit: '', reward: '', penalty: '' }]),
+                      }, '添加任务'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, quests ? `任务与事件表（第 ${quests.turn} 轮更新）` : '任务与事件表'),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startQuestsEdit,
+                      }, quests ? '编辑' : '新建')),
+                    quests && quests.rows.length
+                      ? h(React.Fragment, null, quests.rows.map((quest, index) => h(React.Fragment, { key: `${quest.quest_name}-${index}` },
+                          h('span', { className: 'sj-global-label' }, quest.quest_type),
+                          h('span', { className: 'sj-global-value' }, `${quest.quest_name}${quest.issuer ? `（${quest.issuer}）` : ''}${quest.current_progress ? ` · ${quest.current_progress}` : ''}${quest.time_limit ? ` · 时限：${quest.time_limit}` : ''}`))))
+                      : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。')))
           : null,
         view
           ? h('div', { className: 'sj-global' },

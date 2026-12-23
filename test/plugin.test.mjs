@@ -254,7 +254,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateInventory', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateSkills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateInventory', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateQuests', 'shujuku/updateSkills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -1871,4 +1871,66 @@ test('重要角色表：整理时校验并保存完整列表，省略沿用上�
   assert.equal(view.importantCharacters.turn, 4)
   assert.deepEqual(view.importantCharacters.rows, [])
   assert.equal(host.records.find(record => record.turn === 2).data.tables.importantCharacters.rows.length, 2)
+})
+
+test('手动编辑任务与事件表：完整替换、保留同轮纪要与其它表、非法拒绝；无数据可新建', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '带任务的整理' })],
+      global_state: globalState(),
+      quests: quests(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  const nextRows = [
+    { ...quests()[0], current_progress: '已取得值班记录', time_limit: '剩余2天' },
+    { quest_name: '采购止血药', quest_type: '支线任务', issuer: '林默' },
+  ]
+  assert.deepEqual(await callHost(host, 'updateQuests', { gameId: GAME, rows: nextRows }), { ok: true })
+  const expected = normalizeQuests(nextRows).rows
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.quests.turn, 2)
+  assert.deepEqual(view.quests.rows, expected)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.kind, 'shujuku-data')
+  assert.equal(record.data.tables.chronicle.rows[0].summary, '带任务的整理')
+  assert.equal(record.data.tables.globalState.cur_time, '0407-10-20 09:00')
+  assert.deepEqual(record.data.tables.quests.rows, expected)
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: [expected[0], { ...expected[1], quest_name: '核查仓库失窃案' }] }), /任务名称不能重复/)
+  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: [{ quest_name: '核对账册', quest_type: '日常任务' }] }), /只能是“主线任务”或“支线任务”/)
+  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: [{ quest_name: '  ', quest_type: '支线任务' }] }), /任务名称不能为空/)
+  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: null }), /修改内容无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.quests.rows, expected)
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'quests' && entry.level === 'info' && entry.message === '任务与事件已保存'))
+  assert.ok(logs.some(entry => entry.stage === 'quests' && entry.level === 'error' && entry.message === '保存任务与事件失败'))
+
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.deepEqual(view.quests.rows, expected)
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host2, 'updateQuests', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
+  const view2 = await callHost(host2, 'read', { gameId: GAME })
+  assert.deepEqual(view2.rows, [])
+  assert.equal(view2.coveredThrough, 0)
+  assert.equal(view2.globalState, null)
+  assert.equal(view2.quests.turn, 2)
+  assert.deepEqual(view2.quests.rows, normalizeQuests([nextRows[0]]).rows)
+  assert.equal(host2.records[0].data.kind, 'shujuku-data')
+  assert.equal(host2.records[0].data.tables.chronicle, undefined)
+  assert.equal(host2.records[0].data.tables.quests.rows.length, 1)
 })
