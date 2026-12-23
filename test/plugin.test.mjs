@@ -144,7 +144,7 @@ async function callHost(host, route, args) {
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/summarize', 'shujuku/update'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/summarize', 'shujuku/update'])
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false })
@@ -271,6 +271,7 @@ test('对局忙碌时拒绝整理；同一局并发整理被拒绝', async () =>
   const first = callHost(host, 'summarize', { gameId: GAME })
   await entered
   await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /正在整理纪要/)
+  await assert.rejects(callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0001' }), /正在整理纪要/)
   releaseGate()
   assert.equal((await first).ok, true)
 })
@@ -577,4 +578,109 @@ test('不连续轮次编号：按当前可见的第 1、2、120 轮整理，下�
   current = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(current.rows.map(item => item.code_index), ['AM0001'])
   assert.equal(current.coveredThrough, 121)
+})
+
+test('单条删除：只移除该条纪要，保留整理进度，被删编号不复用', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '第一条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4, { summary: '第二条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+
+  const deleted = await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0002' })
+  assert.deepEqual(deleted, { ok: true, code_index: 'AM0002' })
+  assert.deepEqual(host.records[1].data, {
+    version: 1, kind: 'chronicle-delta', throughTurn: 4, nextCode: 3, rows: [],
+  })
+  assert.equal(host.records[1].turn, 4)
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.coveredThrough, 4)
+  assert.equal(view.turn, 4)
+
+  const runsBefore = host.calls.runTask.length
+  const noNew = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(noNew, { ok: true, added: 0, throughTurn: 4, message: '没有新的剧情需要整理。' })
+  assert.equal(host.calls.runTask.length, runsBefore)
+
+  host.addTurn('第五轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(5, { summary: '删除后的新纪要' })]))
+  const next = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(next, { ok: true, added: 1, throughTurn: 5 })
+  const input = host.calls.runTask.at(-1)
+  assert.ok(input.prompt.includes('[AM0001]'))
+  assert.ok(!input.prompt.includes('AM0002'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0003'])
+  assert.equal(view.coveredThrough, 5)
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'delete' && entry.message === '纪要已删除' && entry.detail.includes('AM0002')))
+})
+
+test('删除旧记录中的纪要只改该轮记录，不存在的条目不写入', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '旧记录第一条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4, { summary: '旧记录第二条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  const savesBefore = host.calls.saveTurnData.length
+
+  const deleted = await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0001' })
+  assert.deepEqual(deleted, { ok: true, code_index: 'AM0001' })
+  assert.deepEqual(host.records[0].data, {
+    version: 1, kind: 'chronicle-delta', throughTurn: 2, nextCode: 2, rows: [],
+  })
+  assert.equal(host.records[1].data.rows[0].code_index, 'AM0002')
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0002'])
+  assert.equal(view.coveredThrough, 4)
+
+  await assert.rejects(callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0001' }), /未找到/)
+  await assert.rejects(callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM1' }), /编码索引无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore + 1)
+  const fails = (await callHost(host, 'logs', { limit: 100 })).entries.filter(entry => entry.stage === 'delete' && entry.level === 'error')
+  assert.ok(fails.length >= 2)
+  assert.ok(fails.every(entry => entry.message === '删除纪要失败'))
+
+  host.addTurn('第五轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(5, { summary: '旧记录删除后的新纪要' })]))
+  const res = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(res, { ok: true, added: 1, throughTurn: 5 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0002', 'AM0003'])
+})
+
+test('删光全部纪要后仍保留整理进度，重置后可重新生成', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '唯一一条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0001' })
+
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 2)
+  assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 3 }), '')
+  const parked = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(parked, { ok: true, added: 0, throughTurn: 2, message: '没有新的剧情需要整理。' })
+
+  const reset = await callHost(host, 'reset', { gameId: GAME })
+  assert.deepEqual(reset, { ok: true, cleared: 1, clearedRows: 0 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+
+  host.setRunTask(submitRows([fields(1, { summary: '删光重置后重新整理' })]))
+  const again = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(again, { ok: true, added: 1, throughTurn: 2 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['删光重置后重新整理'])
 })

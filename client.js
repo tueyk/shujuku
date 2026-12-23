@@ -108,6 +108,8 @@ window.__ModuleLoader__.load({
       const [logsBusy, setLogsBusy] = React.useState(false)
       const [resetting, setResetting] = React.useState(false)
       const [confirmReset, setConfirmReset] = React.useState(false)
+      const [deletingCode, setDeletingCode] = React.useState(null)
+      const [deleting, setDeleting] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -161,16 +163,20 @@ window.__ModuleLoader__.load({
         setLogs([])
         setLogsOpen(false)
         setConfirmReset(false)
+        setDeletingCode(null)
+        setDeleting(false)
         load()
       }, [gameId, load])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const coveredThrough = Number(view?.coveredThrough) || 0
       const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
+      const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
-        if (!gameId || summarizing || resetting || confirmReset) return
+        if (!gameId || summarizing || resetting || confirmReset || deleting || deletingCode) return
         setConfirmReset(false)
+        setDeletingCode(null)
         setSummarizing(true)
         setError('')
         setNotice('')
@@ -192,7 +198,9 @@ window.__ModuleLoader__.load({
       }
 
       const startEdit = row => {
+        if (summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
         setConfirmReset(false)
+        setDeletingCode(null)
         setEditing(row.code_index)
         setDraft(makeDraft(row))
         setError('')
@@ -230,7 +238,8 @@ window.__ModuleLoader__.load({
       }
 
       const requestReset = () => {
-        if (!gameId || summarizing || saving || resetting || editing || rows.length === 0 || busyAfter) return
+        if (!gameId || summarizing || saving || resetting || editing || deleting || deletingCode || confirmReset || !hasProgress || busyAfter) return
+        setDeletingCode(null)
         setConfirmReset(true)
         setError('')
         setNotice('')
@@ -253,7 +262,9 @@ window.__ModuleLoader__.load({
           setEditing(null)
           setDraft(null)
           setNotice(result?.cleared > 0
-            ? `已清空 ${Number(result.clearedRows) || Number(result.cleared) || 0} 条纪要，可重新整理。`
+            ? (Number(result.clearedRows) > 0
+                ? `已完成重置，清空 ${result.clearedRows} 条纪要，可重新整理。`
+                : '已清空本局纪要，可重新整理。')
             : '当前对局没有需要清空的纪要。')
           await load({ silent: true })
           loadLogs()
@@ -265,6 +276,41 @@ window.__ModuleLoader__.load({
           await loadLogs()
         } finally {
           if (mountedRef.current) setResetting(false)
+        }
+      }
+
+      const requestDelete = row => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || editing || deletingCode) return
+        setDeletingCode(row.code_index)
+        setError('')
+        setNotice('')
+      }
+
+      const cancelDelete = () => {
+        if (deleting) return
+        setDeletingCode(null)
+      }
+
+      const onDelete = async codeIndex => {
+        if (!gameId || deleting || !codeIndex) return
+        setDeleting(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'delete', { gameId, codeIndex })
+          if (!mountedRef.current) return
+          setDeletingCode(null)
+          setNotice(`已删除 ${result?.code_index || codeIndex}。`)
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setDeleting(false)
         }
       }
 
@@ -317,12 +363,12 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sj-head-actions' },
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-              disabled: !gameId || summarizing || saving || resetting || !!editing || confirmReset || rows.length === 0 || busyAfter,
+              disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || !hasProgress || busyAfter,
               onClick: requestReset,
             }, resetting ? '正在重置…' : '重置本局纪要'),
             h('button', {
               type: 'button', className: 'sj-btn',
-              disabled: !gameId || summarizing || saving || resetting || !!editing || confirmReset || busyAfter,
+              disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
               onClick: onSummarize,
             }, summarizing ? '正在整理…' : '整理纪要'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
@@ -341,7 +387,9 @@ window.__ModuleLoader__.load({
         loading
           ? h('div', { className: 'sj-empty' }, '读取中…')
           : rows.length === 0
-            ? h('div', { className: 'sj-empty' }, '还没有纪要。点击「整理纪要」，按当前剧情生成。')
+            ? h('div', { className: 'sj-empty' }, coveredThrough > 0
+                ? `本局纪要已清空，整理进度保留至第 ${coveredThrough} 轮。如需重新整理，请使用「重置本局纪要」。`
+                : '还没有纪要。点击「整理纪要」，按当前剧情生成。')
             : h('div', { className: 'sj-list' }, rows.map(row => {
                 const isEditing = editing === row.code_index && !!draft
                 return h('div', { className: 'sj-card', key: row.code_index },
@@ -367,9 +415,25 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'sj-actions' },
                           h('button', {
                             type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-                            disabled: summarizing || saving || resetting || confirmReset || !!editing,
+                            disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
                             onClick: () => startEdit(row),
-                          }, '编辑'))))
+                          }, '编辑'),
+                          h('button', {
+                            type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                            disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                            onClick: () => requestDelete(row),
+                          }, '删除')),
+                        deletingCode === row.code_index
+                          ? h('div', { className: 'sj-box sj-confirm' },
+                              h('div', null, '确定删除这条纪要吗？其余纪要的编号和整理进度不变；删除后不可恢复。'),
+                              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
+                                h('button', {
+                                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: deleting, onClick: cancelDelete,
+                                }, '取消'),
+                                h('button', {
+                                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: deleting, onClick: () => onDelete(row.code_index),
+                                }, deleting ? '删除中…' : '确认删除')))
+                          : null))
               })),
         h('div', { className: 'sj-logs' },
           h('div', { className: 'sj-logs-head' },

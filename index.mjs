@@ -27,6 +27,7 @@ export function apply(ctx) {
   registerHandle('read', async args => service.readView(args?.gameId))
   registerHandle('summarize', async args => service.summarize(args?.gameId))
   registerHandle('update', async args => service.updateRow(args?.gameId, args?.codeIndex, args?.patch))
+  registerHandle('delete', async args => service.deleteRow(args?.gameId, args?.codeIndex))
   registerHandle('reset', async args => service.reset(args?.gameId))
   registerHandle('logs', async args => service.readLogs({ limit: args?.limit }))
 

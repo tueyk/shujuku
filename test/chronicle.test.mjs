@@ -4,6 +4,7 @@ import {
   RECENT_WINDOW_ROWS,
   MAX_SECTION_CHARS,
   MAX_TURN_RECORD_BYTES,
+  applyRowDeleteToRecords,
   applyRowEditToRecords,
   buildDeltaRecord,
   buildSummaryPrompt,
@@ -71,10 +72,14 @@ test('一次整理的增量记录：分配编码索引、组装并校验 64 KB �
   assert.equal(data.version, 1)
   assert.equal(data.kind, 'chronicle-delta')
   assert.equal(data.throughTurn, 5)
+  assert.equal(data.nextCode, 6)
   assert.deepEqual(data.rows.map(r => r.code_index), ['AM0004', 'AM0005'])
   assert.ok(recordByteLength(data) < MAX_TURN_RECORD_BYTES)
   assert.throws(() => validateDeltaData({ ...data, rows: [data.rows[0], data.rows[0]] }), /编码索引重复/)
   assert.throws(() => validateDeltaData({ ...data, version: 2 }), /版本无效/)
+  assert.throws(() => validateDeltaData({ ...data, nextCode: 5 }), /不能小于或等于已有最大编号/)
+  const legacy = validateDeltaData({ version: 1, kind: 'chronicle-delta', throughTurn: 5, rows: data.rows })
+  assert.equal(legacy.nextCode, undefined)
 })
 
 test('按轮增量记录还原为当前剧情线的纪要表', () => {
@@ -84,6 +89,7 @@ test('按轮增量记录还原为当前剧情线的纪要表', () => {
   assert.deepEqual(out.records.map(r => r.turn), [2, 4])
   assert.deepEqual(out.rows.map(r => r.code_index), ['AM0001', 'AM0002', 'AM0003'])
   assert.equal(out.coveredThrough, 4)
+  assert.equal(out.nextCodeNumber, 4)
   assert.throws(() => reconstructChronicle([r1, record(3, 'v1', [row('AM0001')])]), /编码索引重复/)
   assert.throws(() => reconstructChronicle([r1, r1]), /多条纪要记录/)
   assert.throws(() => reconstructChronicle([{ ...r1, data: { version: 1, kind: 'chronicle-delta', throughTurn: 2, rows: [] } }]), /没有内容/)
@@ -97,6 +103,7 @@ test('清空记录：只允许 throughTurn 为 0 且没有行，还原时忽略�
     records: [{ turn: 2, textVersion: 'v1', data: cleared }],
     rows: [],
     coveredThrough: 0,
+    nextCodeNumber: 1,
   })
   const next = row('AM0001')
   const restored = reconstructChronicle([
@@ -107,6 +114,52 @@ test('清空记录：只允许 throughTurn 为 0 且没有行，还原时忽略�
   assert.equal(restored.coveredThrough, 4)
   assert.throws(() => validateDeltaData({ ...cleared, rows: [next] }), /已清空的纪要记录不能包含内容/)
   assert.throws(() => validateDeltaData({ ...cleared, throughTurn: 1 }), /没有内容/)
+})
+
+test('删除单条纪要：只移除该行，保留进度，被删编号不复用', () => {
+  const r1 = record(2, 'v1', [row('AM0001')])
+  const r2 = record(4, 'v1', [row('AM0002'), row('AM0003')])
+  const deleted = applyRowDeleteToRecords([r1, r2], 'AM0003')
+  assert.equal(deleted.record.turn, 4)
+  assert.equal(deleted.record.textVersion, 'v1')
+  assert.equal(deleted.row.code_index, 'AM0003')
+  assert.deepEqual(deleted.data.rows.map(item => item.code_index), ['AM0002'])
+  assert.equal(deleted.data.throughTurn, 4)
+  assert.equal(deleted.data.nextCode, 4)
+  assert.equal(r2.data.rows.length, 2) // 入参不被原地修改
+
+  const after = reconstructChronicle([r1, { ...r2, data: deleted.data }])
+  assert.deepEqual(after.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+  assert.equal(after.coveredThrough, 4)
+  assert.equal(after.nextCodeNumber, 4)
+  const next = buildDeltaRecord({
+    existingRows: after.rows,
+    newRows: [fields({ summary: '删除后新增' })],
+    throughTurn: 5,
+    nextCode: after.nextCodeNumber,
+  })
+  assert.equal(next.rows[0].code_index, 'AM0004')
+
+  // 删除记录中唯一的一行：保留该轮进度水位，仍允许以后继续编号
+  const only = record(6, 'v1', [row('AM0005')])
+  const empty = applyRowDeleteToRecords([only], 'AM0005')
+  assert.deepEqual(empty.data, {
+    version: 1, kind: 'chronicle-delta', throughTurn: 6, nextCode: 6, rows: [],
+  })
+  const emptyChronicle = reconstructChronicle([{ ...only, data: empty.data }])
+  assert.deepEqual(emptyChronicle.rows, [])
+  assert.equal(emptyChronicle.coveredThrough, 6)
+  assert.equal(emptyChronicle.nextCodeNumber, 6)
+  const nextAfterEmpty = buildDeltaRecord({
+    existingRows: emptyChronicle.rows,
+    newRows: [fields()],
+    throughTurn: 7,
+    nextCode: emptyChronicle.nextCodeNumber,
+  })
+  assert.equal(nextAfterEmpty.rows[0].code_index, 'AM0006')
+
+  assert.throws(() => applyRowDeleteToRecords([r1, r2], 'AM1'), /编码索引无效/)
+  assert.throws(() => applyRowDeleteToRecords([r1, r2], 'AM9999'), /未找到/)
 })
 
 test('编辑某条纪要只改所在按轮记录', () => {
