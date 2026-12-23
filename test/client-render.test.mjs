@@ -314,3 +314,100 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   assert.ok(text.includes('已完成重置，清空 1 条纪要，可重新整理。'))
   assert.ok(!text.includes('AM0001'))
 })
+
+function loadPanelModule() {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const { Panel } = moduleDef.factory(() => harness.React).__test
+  return { harness, Panel }
+}
+
+test('client.js Panel：读取失败展示错误并自动展开日志，不崩溃', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/read') throw new Error('读取失败：模拟错误')
+      if (route === 'shujuku/logs') return { entries: [{ seq: 1, at: '2026-12-23T06:00:00.000Z', level: 'error', stage: 'read', message: '模拟日志错误' }] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  assert.ok(text.includes('读取失败：模拟错误'))
+  assert.ok(text.includes('收起调试日志（1）'))
+  assert.ok(text.includes('模拟日志错误'))
+  assert.ok(!text.includes('读取中…'))
+})
+
+test('client.js Panel：整理失败、保存失败与删除失败时展示错误且保留原数据与可重试状态', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      calls.push(route)
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/summarize') throw new Error('模型调用失败：模拟超时')
+      if (route === 'shujuku/updateGlobal') throw new Error('地点不能为空。')
+      if (route === 'shujuku/delete') throw new Error('删除失败：模拟错误')
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+
+  // 整理失败：提示错误、不进入“正在整理…”且纪要仍在
+  await buttonByLabel(tree, '整理纪要').props.onClick()
+  await settle()
+  let text = textOf(tree)
+  assert.ok(text.includes('模型调用失败：模拟超时'))
+  assert.ok(elementsOf(tree).some(el => el.type === 'button' && textOf(el) === '整理纪要' && !el.props.disabled))
+  assert.ok(text.includes('茶馆会面'))
+
+  // 保存失败：提示错误、不显示成功提示、保留编辑界面并可取消
+  cardButton(tree, '全局数据表（第 4 轮更新）', '编辑').props.onClick()
+  tree = harness.render(render)
+  await cardButton(tree, '编辑全局数据表', '保存').props.onClick()
+  await settle()
+  text = textOf(tree)
+  assert.ok(text.includes('地点不能为空。'))
+  assert.ok(!text.includes('全局数据已保存。'))
+  assert.ok(text.includes('编辑全局数据表'))
+  cardButton(tree, '编辑全局数据表', '取消').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('全局数据表（第 4 轮更新）'))
+
+  // 删除失败：提示错误，原条目仍显示且可再次操作
+  buttonByLabel(tree, '删除').props.onClick()
+  tree = harness.render(render)
+  await buttonByLabel(tree, '确认删除').props.onClick()
+  await settle()
+  text = textOf(tree)
+  assert.ok(text.includes('删除失败：模拟错误'))
+  assert.ok(text.includes('茶馆会面'))
+  assert.ok(elementsOf(tree).some(el => el.type === 'button' && textOf(el) === '确认删除' && !el.props.disabled))
+  assert.ok(calls.includes('shujuku/summarize'))
+  assert.ok(calls.includes('shujuku/updateGlobal'))
+  assert.ok(calls.includes('shujuku/delete'))
+})
