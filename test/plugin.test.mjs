@@ -889,3 +889,35 @@ test('自动整理失败不抛给宿主，不写入且不自动重试；手动�
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
   assert.deepEqual(view.rows.map(item => item.summary), ['手动重试成功'])
 })
+
+test('自动整理遇到手动整理进行中会等待，手动完成后不重复整理同一批内容', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  let releaseEntered
+  let releaseGate
+  const entered = new Promise(resolve => { releaseEntered = resolve })
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  let runs = 0
+  host.setRunTask(async input => {
+    runs += 1
+    if (runs > 1) throw new Error('同一批内容不应再次调用模型')
+    releaseEntered()
+    await gate
+    const result = await input.tools[0].execute({ rows: [fields(2, { summary: '手动先完成' })] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+
+  const manual = callHost(host, 'summarize', { gameId: GAME })
+  await entered
+  const settled = host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  releaseGate()
+  const [manualResult] = await Promise.all([manual, settled])
+  assert.deepEqual(manualResult, { ok: true, added: 1, throughTurn: 2 })
+  assert.equal(host.calls.runTask.length, 1)
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['手动先完成'])
+  assert.equal(view.coveredThrough, 2)
+})
