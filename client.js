@@ -54,6 +54,9 @@ window.__ModuleLoader__.load({
 .sj-global-empty { grid-column: 1 / -1; color: var(--sj-muted); font-size: 11px; }
 .sj-skill-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border: 1px solid var(--sj-border); border-radius: 8px; }
 .sj-skill-row .sj-input { flex: 1 1 100px; min-width: 0; }
+.sj-anchor-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; }
+.sj-anchor-row .sj-input { flex: 1 1 110px; min-width: 0; }
+.sj-anchor-approx { display: inline-flex; align-items: center; gap: 3px; color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
 .sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
 .sj-list { display: flex; flex-direction: column; gap: 9px; }
 .sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
@@ -134,6 +137,10 @@ window.__ModuleLoader__.load({
       const [timeEditTurn, setTimeEditTurn] = React.useState(null)
       const [timeDraft, setTimeDraft] = React.useState('')
       const [timeSaving, setTimeSaving] = React.useState(false)
+      const [calibratingTime, setCalibratingTime] = React.useState(false)
+      const [calibrateMode, setCalibrateMode] = React.useState('current')
+      const [calibrateDraft, setCalibrateDraft] = React.useState('')
+      const [calibrateSaving, setCalibrateSaving] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -221,6 +228,10 @@ window.__ModuleLoader__.load({
         setTimeEditTurn(null)
         setTimeDraft('')
         setTimeSaving(false)
+        setCalibratingTime(false)
+        setCalibrateMode('current')
+        setCalibrateDraft('')
+        setCalibrateSaving(false)
         load()
         loadSettings()
       }, [gameId, load, loadSettings])
@@ -238,6 +249,29 @@ window.__ModuleLoader__.load({
       const timeHistory = Array.isArray(view?.timeHistory) ? view.timeHistory : []
       const globalManaged = globalState?.time_mode === 'managed'
       const hasProgress = rows.length > 0 || coveredThrough > 0
+
+      // 自动整理在后台完成后自动拉取最新纪要、表格与时间记录（编辑或确认期间暂停）。
+      React.useEffect(() => {
+        if (!gameId || !autoSummarize || !autoLoaded) return undefined
+        if (summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing
+          || timeEditTurn !== null || timeSaving || calibratingTime || calibrateSaving) return undefined
+        let cancelled = false
+        let timer = null
+        const poll = async () => {
+          if (cancelled) return
+          timer = null
+          await load({ silent: true })
+          if (cancelled) return
+          timer = setTimeout(poll, 5000)
+          if (timer && typeof timer.unref === 'function') timer.unref()
+        }
+        timer = setTimeout(poll, 5000)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+        return () => {
+          cancelled = true
+          if (timer) clearTimeout(timer)
+        }
+      }, [gameId, autoSummarize, autoLoaded, summarizing, saving, resetting, deleting, confirmReset, deletingCode, editing, timeEditTurn, timeSaving, calibratingTime, calibrateSaving, load])
 
       const onSummarize = async () => {
         if (!gameId || summarizing || resetting || confirmReset || deleting || deletingCode) return
@@ -376,6 +410,62 @@ window.__ModuleLoader__.load({
         }))
       }
 
+      const updateProtagonistAnchor = changes => {
+        setProtagonistDraft(prev => {
+          if (!prev) return prev
+          const base = prev.age_anchor && typeof prev.age_anchor === 'object' ? prev.age_anchor : {}
+          return { ...prev, age_anchor: { ...base, ...changes } }
+        })
+      }
+
+      const setProtagonistAnchorKind = kind => {
+        setProtagonistDraft(prev => {
+          if (!prev) return prev
+          if (!kind) return { ...prev, age_anchor: null }
+          const old = prev.age_anchor && typeof prev.age_anchor === 'object' ? prev.age_anchor : null
+          if (old?.kind === kind) return prev
+          if (kind === 'birth') return { ...prev, age_anchor: { kind: 'birth', time: old?.time || globalState?.cur_time || '' } }
+          return {
+            ...prev,
+            age_anchor: {
+              kind: 'age',
+              time: old?.time || globalState?.cur_time || '',
+              value: old?.value ?? 0,
+              unit: old?.unit || '岁',
+              approximate: old?.approximate !== false,
+            },
+          }
+        })
+      }
+
+      const updateCharacterAnchor = (index, changes) => {
+        setCharactersDraft(prev => prev.map((item, i) => {
+          if (i !== index) return item
+          const base = item.age_anchor && typeof item.age_anchor === 'object' ? item.age_anchor : {}
+          return { ...item, age_anchor: { ...base, ...changes } }
+        }))
+      }
+
+      const setCharacterAnchorKind = (index, kind) => {
+        setCharactersDraft(prev => prev.map((item, i) => {
+          if (i !== index) return item
+          if (!kind) return { ...item, age_anchor: null }
+          const old = item.age_anchor && typeof item.age_anchor === 'object' ? item.age_anchor : null
+          if (old?.kind === kind) return item
+          if (kind === 'birth') return { ...item, age_anchor: { kind: 'birth', time: old?.time || globalState?.cur_time || '' } }
+          return {
+            ...item,
+            age_anchor: {
+              kind: 'age',
+              time: old?.time || globalState?.cur_time || '',
+              value: old?.value ?? 0,
+              unit: old?.unit || '岁',
+              approximate: old?.approximate !== false,
+            },
+          }
+        }))
+      }
+
       const startTimeEdit = entry => {
         if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing || timeSaving) return
         setConfirmReset(false)
@@ -413,6 +503,60 @@ window.__ModuleLoader__.load({
           await loadLogs()
         } finally {
           if (mountedRef.current) setTimeSaving(false)
+        }
+      }
+
+      const startCalibrateTime = () => {
+        if (!gameId || !globalManaged || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing || timeEditTurn !== null || timeSaving || calibratingTime || calibrateSaving) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setCalibratingTime(true)
+        setCalibrateMode('current')
+        setCalibrateDraft(globalState?.cur_time || '')
+        setError('')
+        setNotice('')
+      }
+
+      const cancelCalibrateTime = () => {
+        if (calibrateSaving) return
+        setCalibratingTime(false)
+        setCalibrateDraft('')
+      }
+
+      const saveCalibrateTime = async () => {
+        if (!gameId || calibrateSaving) return
+        const time = calibrateDraft.trim()
+        const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(calibrateMode === 'baseline'
+              ? `将计时基线改为 ${time}，并整体平移当前剧情线的全部代码计时记录，继续吗？`
+              : `将当前剧情线的当前时间校准为 ${time}（只改最新一轮，不改更早记录），继续吗？`)
+          : false
+        if (!confirmed) {
+          setNotice('已取消校准。')
+          return
+        }
+        setCalibrateSaving(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'calibrate-time', { gameId, mode: calibrateMode, time })
+          if (!mountedRef.current) return
+          setCalibratingTime(false)
+          setCalibrateDraft('')
+          const changed = Number(result?.changed) || 0
+          setNotice(calibrateMode === 'baseline'
+            ? `计时基线已校准为 ${result?.baseline_time ?? time}，共更新 ${changed} 条时间记录。`
+            : `当前时间已校准为 ${result?.cur_time ?? time}，共更新 ${changed} 条时间记录。`)
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setCalibrateSaving(false)
         }
       }
 
@@ -822,16 +966,66 @@ window.__ModuleLoader__.load({
           onChange: event => setGlobalDraft(prev => ({ ...prev, [key]: event.target.value })),
         }))
 
-      const renderProtagonistField = (key, label, placeholder) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-        h('span', { className: 'sj-label' }, label),
-        h('input', {
-          className: 'sj-input', type: 'text', value: protagonistDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving,
-          onChange: event => setProtagonistDraft(prev => {
-            const next = { ...prev, [key]: event.target.value }
-            if (key === 'gender_age' && prev.age_anchor) next.age_anchor = null
-            return next
-          }),
-        }))
+      const renderProtagonistField = (key, label, placeholder) => {
+        const anchored = key === 'gender_age' && Boolean(protagonistDraft?.age_anchor)
+        return h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
+          h('span', { className: 'sj-label' }, anchored ? '性别/年龄（由年龄锚点自动计算）' : label),
+          h('input', {
+            className: 'sj-input', type: 'text', value: protagonistDraft?.[key] ?? '',
+            placeholder: anchored ? '由年龄锚点自动计算' : placeholder || '', disabled: saving || anchored,
+            onChange: event => setProtagonistDraft(prev => {
+              const next = { ...prev, [key]: event.target.value }
+              if (key === 'gender_age' && prev.age_anchor) next.age_anchor = null
+              return next
+            }),
+          }))
+      }
+
+      const renderAnchorEditor = ({ anchor, gender, onChangeKind, onChangeGender, onChange }) => {
+        const kind = anchor?.kind || ''
+        return h('div', { className: 'sj-anchor-row' },
+          h('select', {
+            className: 'sj-input', value: kind, disabled: saving, 'aria-label': '年龄锚点方式',
+            onChange: event => onChangeKind(event.target.value),
+          },
+            h('option', { value: '' }, '手动填写年龄'),
+            h('option', { value: 'birth' }, '按出生时刻自动'),
+            h('option', { value: 'age' }, '按基线年龄自动')),
+          kind
+            ? h('input', {
+                className: 'sj-input', type: 'text', placeholder: '性别（自动年龄用）', value: gender ?? '', disabled: saving,
+                'aria-label': '自动年龄性别', onChange: event => onChangeGender(event.target.value),
+              })
+            : null,
+          kind === 'birth'
+            ? h('input', {
+                className: 'sj-input', type: 'text', placeholder: '出生时刻 YYYY-MM-DD HH:MM', value: anchor.time ?? '', disabled: saving,
+                'aria-label': '出生时刻', onChange: event => onChange({ time: event.target.value }),
+              })
+            : null,
+          kind === 'age'
+            ? h(React.Fragment, null,
+                h('input', {
+                  className: 'sj-input', type: 'text', placeholder: '年龄对应时刻 YYYY-MM-DD HH:MM', value: anchor.time ?? '', disabled: saving,
+                  'aria-label': '年龄对应时刻', onChange: event => onChange({ time: event.target.value }),
+                }),
+                h('input', {
+                  className: 'sj-input', type: 'number', min: 0, placeholder: '该时刻年龄', value: anchor.value ?? '', disabled: saving,
+                  'aria-label': '该时刻年龄', onChange: event => onChange({ value: event.target.value === '' ? '' : Number(event.target.value) }),
+                }),
+                h('select', {
+                  className: 'sj-input', value: anchor.unit ?? '岁', disabled: saving, 'aria-label': '年龄单位',
+                  onChange: event => onChange({ unit: event.target.value }),
+                },
+                  h('option', { value: '岁' }, '岁'), h('option', { value: '个月' }, '个月'), h('option', { value: '天' }, '天')),
+                h('label', { className: 'sj-anchor-approx' },
+                  h('input', {
+                    type: 'checkbox', checked: anchor.approximate !== false, disabled: saving,
+                    onChange: event => onChange({ approximate: event.target.checked }),
+                  }),
+                  h('span', null, '约数')))
+            : null)
+      }
 
       const renderOptionsField = (key, label) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
         h('span', { className: 'sj-label' }, label),
@@ -894,11 +1088,19 @@ window.__ModuleLoader__.load({
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
                       h('span', null, globalState ? `全局数据表（第 ${globalState.turn} 轮更新）` : '全局数据表'),
-                      h('button', {
-                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeEditTurn !== null || timeSaving,
-                        onClick: startGlobalEdit,
-                      }, globalState ? '编辑' : '新建')),
+                      h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                        h('button', {
+                          type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                          disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeEditTurn !== null || timeSaving || calibratingTime || calibrateSaving,
+                          onClick: startGlobalEdit,
+                        }, globalState ? '编辑' : '新建'),
+                        globalManaged
+                          ? h('button', {
+                              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                              disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeEditTurn !== null || timeSaving || calibratingTime || calibrateSaving,
+                              onClick: startCalibrateTime,
+                            }, '校准时间')
+                          : null)),
                     globalState
                       ? h(React.Fragment, null,
                           ...(globalManaged
@@ -915,6 +1117,27 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
                           h('span', { className: 'sj-global-label' }, '经过的时间'),
                           h('span', { className: 'sj-global-value' }, globalState.elapsed_time),
+                          calibratingTime
+                            ? h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1', alignItems: 'center' } },
+                                h('select', {
+                                  className: 'sj-input', style: { flex: '0 0 170px' }, value: calibrateMode, disabled: calibrateSaving, 'aria-label': '校准方式',
+                                  onChange: event => {
+                                    setCalibrateMode(event.target.value)
+                                    setCalibrateDraft(event.target.value === 'current'
+                                      ? (globalState.cur_time || '')
+                                      : (globalState.baseline_time || ''))
+                                  },
+                                },
+                                  h('option', { value: 'current' }, '校准当前时间'),
+                                  h('option', { value: 'baseline' }, '校准基线（整体平移）')),
+                                h('input', {
+                                  className: 'sj-input', type: 'text', style: { flex: '1 1 160px' }, value: calibrateDraft, disabled: calibrateSaving,
+                                  placeholder: 'YYYY-MM-DD HH:MM', 'aria-label': '校准时间',
+                                  onChange: event => setCalibrateDraft(event.target.value),
+                                }),
+                                h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: calibrateSaving, onClick: cancelCalibrateTime }, '取消'),
+                                h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: calibrateSaving, onClick: saveCalibrateTime }, calibrateSaving ? '校准中…' : '确认校准'))
+                            : null,
                           timeHistory.length > 0
                             ? h(React.Fragment, null,
                                 h('div', { className: 'sj-global-title', style: { gridColumn: '1 / -1', marginTop: '4px' } }, '时间记录'),
@@ -932,7 +1155,7 @@ window.__ModuleLoader__.load({
                                         h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: timeSaving, onClick: () => saveTimeEdit(entry.turn) }, timeSaving ? '保存中…' : '保存'))
                                     : h('button', {
                                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', style: { justifySelf: 'start' },
-                                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeSaving || timeEditTurn !== null,
+                                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode || timeSaving || timeEditTurn !== null || calibratingTime || calibrateSaving,
                                         onClick: () => startTimeEdit(entry),
                                       }, '修改时间')))
                                 )
@@ -945,7 +1168,14 @@ window.__ModuleLoader__.load({
                 ? h(React.Fragment, null,
                     h('div', { className: 'sj-global-title' }, '编辑主角信息表'),
                     renderProtagonistField('char_name', '人物名称', '必填'),
-                    renderProtagonistField('gender_age', '性别/年龄', '可留空'),
+                    renderProtagonistField('gender_age', '性别/年龄', '可留空；也可用下方年龄锚点自动计算'),
+                    renderAnchorEditor({
+                      anchor: protagonistDraft.age_anchor,
+                      gender: protagonistDraft.gender,
+                      onChangeKind: setProtagonistAnchorKind,
+                      onChangeGender: value => setProtagonistDraft(prev => ({ ...prev, gender: value })),
+                      onChange: updateProtagonistAnchor,
+                    }),
                     renderProtagonistField('appearance', '外貌特征', '客观简明，可留空'),
                     renderProtagonistField('occupation', '职业/身份', '可留空'),
                     renderProtagonistField('past_experience', '过往经历', '不超过 300 字，可留空'),
@@ -1153,7 +1383,18 @@ window.__ModuleLoader__.load({
                       h('input', { className: 'sj-input', placeholder: '姓名（必填）', value: row.name ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'name', event.target.value) }),
                       h('select', { className: 'sj-input', value: row.is_absent ?? '否', disabled: saving, onChange: event => updateCharacterDraft(index, 'is_absent', event.target.value) },
                         h('option', { value: '否' }, '未离场'), h('option', { value: '是' }, '已离场')),
-                      h('input', { className: 'sj-input', placeholder: '性别/年龄', value: row.gender_age ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'gender_age', event.target.value) }),
+                      h('input', {
+                        className: 'sj-input', placeholder: row.age_anchor ? '性别/年龄（由年龄锚点自动计算）' : '性别/年龄',
+                        value: row.gender_age ?? '', disabled: saving || Boolean(row.age_anchor),
+                        onChange: event => updateCharacterDraft(index, 'gender_age', event.target.value),
+                      }),
+                      renderAnchorEditor({
+                        anchor: row.age_anchor,
+                        gender: row.gender,
+                        onChangeKind: kind => setCharacterAnchorKind(index, kind),
+                        onChangeGender: value => updateCharacterDraft(index, 'gender', value),
+                        onChange: changes => updateCharacterAnchor(index, changes),
+                      }),
                       h('input', { className: 'sj-input', placeholder: '一句话介绍（≤15字）', value: row.brief_intro ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'brief_intro', event.target.value) }),
                       h('input', { className: 'sj-input', placeholder: '外貌特征', value: row.appearance ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'appearance', event.target.value) }),
                       h('input', { className: 'sj-input', placeholder: '持有重要物品（分号分隔）', value: row.key_items ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'key_items', event.target.value) }),
@@ -1200,7 +1441,7 @@ window.__ModuleLoader__.load({
               ? '正在保存设置…'
               : autoLoaded
                 ? (autoSummarize
-                    ? '每轮结束自动整理，开启时会补整理待整理剧情；失败不自动重试，可查看调试日志或手动整理，结果可点「刷新」查看。'
+                    ? '每轮结束自动整理，开启时会补整理待整理剧情；完成后自动刷新面板，失败不自动重试，可查看调试日志或手动整理。'
                     : '默认关闭；开启后会补整理待整理剧情，并在每轮结束自动调用后台模型整理新增剧情。')
                 : '尚未读取到设置，可点「刷新」重试。'))),
         confirmReset

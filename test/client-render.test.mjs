@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-// 轻量 React hooks 测试壳：只用于在 Node 中真实执行 Panel 渲染与简单点击，验证 1066 行客户端没有运行时错误。
+// 轻量 React hooks 测试壳：只用于在 Node 中真实执行 Panel 渲染与简单点击，验证完整客户端没有运行时错误。
 function createHarness() {
   const states = []
   const refs = []
@@ -33,8 +33,10 @@ function createHarness() {
     useEffect(fn, deps) {
       const i = index++
       if (changed(effects[i]?.deps, deps)) {
-        effects[i] = { deps, fn }
-        scheduled.push(fn)
+        const previous = effects[i]?.cleanup
+        if (typeof previous === 'function') previous()
+        effects[i] = { deps, fn, cleanup: null }
+        scheduled.push({ index: i, fn })
       }
     },
     useCallback(fn, deps) {
@@ -54,8 +56,19 @@ function createHarness() {
       index = 0
       scheduled = []
       const tree = component()
-      for (const fn of scheduled) fn()
+      for (const item of scheduled) {
+        const result = item.fn()
+        if (typeof result === 'function') effects[item.index].cleanup = result
+      }
       return tree
+    },
+    unmount() {
+      for (const effect of effects) {
+        if (typeof effect?.cleanup === 'function') {
+          effect.cleanup()
+          effect.cleanup = null
+        }
+      }
     },
   }
 }
@@ -392,6 +405,7 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   text = textOf(tree)
   assert.ok(text.includes('已完成重置，清空 1 条纪要，可重新整理。'))
   assert.ok(!text.includes('AM0001'))
+  harness.unmount()
 })
 
 function loadPanelModule() {
@@ -750,4 +764,267 @@ test('client.js Panel：代码计时全局表只保存地点与经过时间，�
   const elapsedCall = calls.find(call => call.route === 'shujuku/update-elapsed')
   assert.deepEqual(elapsedCall.args, { gameId: 'g1', entryTurn: 2, elapsed_time: '1天' })
   assert.ok(textOf(tree).includes('已修改第 2 轮经过时间，共更新 2 条时间记录。'))
+  harness.unmount()
+})
+
+test('client.js Panel：代码计时可校准当前时间或整体平移基线，取消确认不调用', async () => {
+  const { harness, Panel, window: moduleWindow } = loadPanelModule()
+  const view = fullView()
+  view.globalState = {
+    turn: 3, textVersion: 'v1', time_mode: 'managed', baseline_time: '0407-10-20 15:40',
+    current_location: '格雷拉特家宅邸', cur_time: '0407-10-23 16:00',
+    prev_scene_time: '0407-10-20 16:00', elapsed_time: '3天',
+  }
+  view.timeHistory = [
+    { turn: 2, textVersion: 'v1', baseline_time: '0407-10-20 15:40', current_location: '农家', cur_time: '0407-10-20 16:00', prev_scene_time: null, elapsed_time: '20分' },
+    { turn: 3, textVersion: 'v1', baseline_time: '0407-10-20 15:40', current_location: '格雷拉特家宅邸', cur_time: '0407-10-23 16:00', prev_scene_time: '0407-10-20 16:00', elapsed_time: '3天' },
+  ]
+  const calls = []
+  const confirmations = []
+  let allowConfirm = false
+  moduleWindow.confirm = message => {
+    confirmations.push(message)
+    return allowConfirm
+  }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/calibrate-time') {
+        return args.mode === 'baseline'
+          ? { ok: true, mode: 'baseline', baseline_time: args.time, cur_time: '0407-10-24 19:00', changed: 2, affectedTurns: [2, 3] }
+          : { ok: true, mode: 'current', baseline_time: '0407-10-20 15:40', cur_time: args.time, changed: 1, affectedTurns: [3] }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+  cardButton(tree, '全局数据表（第 3 轮更新）', '校准时间').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('校准基线（整体平移）'))
+  const timeInput = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '校准时间')
+  assert.equal(timeInput.props.value, '0407-10-23 16:00')
+  timeInput.props.onChange({ target: { value: '0407-10-23 18:00' } })
+  tree = harness.render(render)
+
+  allowConfirm = false
+  await buttonByLabel(tree, '确认校准').props.onClick()
+  await settle()
+  assert.equal(confirmations.length, 1)
+  assert.equal(calls.some(call => call.route === 'shujuku/calibrate-time'), false)
+  assert.ok(textOf(tree).includes('已取消校准。'))
+
+  allowConfirm = true
+  await buttonByLabel(tree, '确认校准').props.onClick()
+  await settle()
+  let calibrateCalls = calls.filter(call => call.route === 'shujuku/calibrate-time')
+  assert.equal(calibrateCalls.length, 1)
+  assert.deepEqual(calibrateCalls[0].args, { gameId: 'g1', mode: 'current', time: '0407-10-23 18:00' })
+  assert.ok(confirmations[1].includes('只改最新一轮'))
+  assert.ok(textOf(tree).includes('当前时间已校准为 0407-10-23 18:00，共更新 1 条时间记录。'))
+
+  cardButton(tree, '全局数据表（第 3 轮更新）', '校准时间').props.onClick()
+  tree = harness.render(render)
+  elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '校准方式').props.onChange({ target: { value: 'baseline' } })
+  tree = harness.render(render)
+  const baselineInput = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '校准时间')
+  assert.equal(baselineInput.props.value, '0407-10-20 15:40')
+  baselineInput.props.onChange({ target: { value: '0407-10-20 16:40' } })
+  tree = harness.render(render)
+  await buttonByLabel(tree, '确认校准').props.onClick()
+  await settle()
+  calibrateCalls = calls.filter(call => call.route === 'shujuku/calibrate-time')
+  assert.equal(calibrateCalls.length, 2)
+  assert.deepEqual(calibrateCalls[1].args, { gameId: 'g1', mode: 'baseline', time: '0407-10-20 16:40' })
+  assert.ok(confirmations[2].includes('整体平移'))
+  assert.ok(textOf(tree).includes('计时基线已校准为 0407-10-20 16:40，共更新 2 条时间记录。'))
+  harness.unmount()
+})
+
+test('client.js Panel：主角与重要角色可切换/编辑年龄锚点，清除锚点后可手动填写年龄', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  view.protagonist = {
+    ...view.protagonist, gender_age: '男·0天', gender: '男',
+    age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+  }
+  view.importantCharacters = {
+    ...view.importantCharacters,
+    rows: [{
+      ...view.importantCharacters.rows[0], gender_age: '男·约2个月', gender: '男',
+      age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
+    }],
+  }
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/update-protagonist' || route === 'shujuku/update-characters') return { ok: true }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+
+  cardButton(tree, '主角信息表（第 4 轮更新）', '编辑').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('按出生时刻自动'))
+  let anchorSelect = elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '年龄锚点方式')
+  assert.equal(anchorSelect.props.value, 'birth')
+  anchorSelect.props.onChange({ target: { value: 'age' } })
+  tree = harness.render(render)
+  anchorSelect = elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '年龄锚点方式')
+  assert.equal(anchorSelect.props.value, 'age')
+  const anchorTime = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '年龄对应时刻')
+  anchorTime.props.onChange({ target: { value: '0407-10-20 16:00' } })
+  const anchorValue = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '该时刻年龄')
+  anchorValue.props.onChange({ target: { value: '5' } })
+  const anchorUnit = elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '年龄单位')
+  anchorUnit.props.onChange({ target: { value: '个月' } })
+  const protagonistCard = elementsOf(tree).find(el => el.props?.className === 'sj-global' && textOf(el).includes('编辑主角信息表'))
+  const anchorChecks = elementsOf(protagonistCard).filter(el => el.type === 'input' && el.props.type === 'checkbox')
+  assert.equal(anchorChecks.length, 1)
+  assert.equal(anchorChecks[0].props.checked, true)
+  anchorChecks[0].props.onChange({ target: { checked: false } })
+  tree = harness.render(render)
+  const protagonistGenderAge = elementsOf(tree).find(el => el.type === 'input' && el.props.placeholder === '由年龄锚点自动计算')
+  assert.equal(protagonistGenderAge.props.disabled, true)
+  await cardButton(tree, '编辑主角信息表', '保存').props.onClick()
+  await settle()
+  const protagonistCall = calls.find(call => call.route === 'shujuku/update-protagonist')
+  assert.deepEqual(protagonistCall.args.patch.age_anchor, { kind: 'age', time: '0407-10-20 16:00', value: 5, unit: '个月', approximate: false })
+  assert.equal(protagonistCall.args.patch.gender, '男')
+
+  cardButton(tree, '重要角色表（第 4 轮更新）', '编辑').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('编辑重要角色表'))
+  anchorSelect = elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '年龄锚点方式')
+  assert.equal(anchorSelect.props.value, 'age')
+  let characterGenderAge = elementsOf(tree).find(el => el.type === 'input' && el.props.placeholder === '性别/年龄（由年龄锚点自动计算）')
+  assert.equal(characterGenderAge.props.disabled, true)
+  anchorSelect.props.onChange({ target: { value: '' } })
+  tree = harness.render(render)
+  characterGenderAge = elementsOf(tree).find(el => el.type === 'input' && el.props.placeholder === '性别/年龄')
+  assert.equal(characterGenderAge.props.disabled, false)
+  characterGenderAge.props.onChange({ target: { value: '男·青年' } })
+  tree = harness.render(render)
+  await cardButton(tree, '编辑重要角色表', '保存').props.onClick()
+  await settle()
+  const characterCall = calls.find(call => call.route === 'shujuku/update-characters')
+  assert.equal(characterCall.args.rows[0].age_anchor, null)
+  assert.equal(characterCall.args.rows[0].gender_age, '男·青年')
+  assert.equal(characterCall.args.rows[0].name, '林默')
+  harness.unmount()
+})
+
+test('client.js Panel：自动整理开启后定时刷新后台结果，编辑期间暂停，取消后恢复', async () => {
+  const { harness, Panel } = loadPanelModule()
+  let snapshot = fullView()
+  let reads = 0
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/read') {
+        reads += 1
+        return structuredClone(snapshot)
+      }
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: true }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const longTimers = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 5000) {
+      const id = longTimers.length + 1
+      longTimers.push({ id, fn, cancelled: false })
+      return id
+    }
+    return originalSetTimeout(fn, ms, ...args)
+  }
+  globalThis.clearTimeout = id => {
+    const entry = typeof id === 'number' ? longTimers.find(item => item.id === id) : null
+    if (entry) {
+      entry.cancelled = true
+      return
+    }
+    return originalClearTimeout(id)
+  }
+  try {
+    const render = () => Panel({ ui, gameId: 'g1' })
+    let tree = harness.render(render)
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise(resolve => originalSetTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+    const settle = async () => {
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise(resolve => originalSetTimeout(resolve, 0))
+        tree = harness.render(render)
+      }
+    }
+    assert.equal(reads, 1)
+    assert.equal(longTimers.length, 1)
+    assert.equal(longTimers[0].cancelled, false)
+    assert.ok(!textOf(tree).includes('后台整理新增'))
+
+    snapshot.rows = [...snapshot.rows, {
+      code_index: 'AM0002', time_span: '0407-10-20 10:30 ~ 0407-10-20 11:00', location: '旧城区·茶馆',
+      summary: '后台整理新增', chronicle_text: '后台自动整理刚完成的一条纪要。',
+    }]
+    await longTimers[0].fn()
+    await settle()
+    assert.equal(reads, 2)
+    assert.ok(textOf(tree).includes('后台整理新增'))
+    assert.equal(longTimers.length, 2)
+    assert.equal(longTimers[1].cancelled, false)
+
+    cardButton(tree, '全局数据表（第 4 轮更新）', '编辑').props.onClick()
+    tree = harness.render(render)
+    assert.ok(textOf(tree).includes('编辑全局数据表'))
+    assert.equal(longTimers[1].cancelled, true)
+    await new Promise(resolve => originalSetTimeout(resolve, 0))
+    assert.equal(longTimers.length, 2)
+
+    cardButton(tree, '编辑全局数据表', '取消').props.onClick()
+    tree = harness.render(render)
+    await new Promise(resolve => originalSetTimeout(resolve, 0))
+    assert.equal(longTimers.length, 3)
+    assert.equal(longTimers[2].cancelled, false)
+    harness.unmount()
+    assert.equal(longTimers[2].cancelled, true)
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  }
 })

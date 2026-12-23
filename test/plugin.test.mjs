@@ -257,7 +257,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -2594,4 +2594,83 @@ test('修改历史经过时间：仅改目标轮及其后代码计时快照，�
   assert.equal(view.globalState.cur_time, '0407-10-25 16:00')
   assert.equal(view.timeHistory.length, 3)
   assert.equal(view.protagonist.char_name, '沈砚')
+})
+
+test('校准代码计时：当前时间只改最新轮，基线校准整体平移全部计时记录；非法拒绝；保留纪要与年龄锚点', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const turn = host.state.turn
+    const result = await input.tools[0].execute({
+      rows: [fields(turn, { summary: `校准第${turn}轮` })],
+      protagonist: {
+        ...protagonist({ char_name: '沈砚', gender_age: '男·0天' }),
+        gender: '男',
+        age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+      },
+      important_characters: [{
+        ...characters()[0],
+        name: '希露菲叶特',
+        gender_age: '女·约两个月',
+        gender: '女',
+        age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
+      }],
+      global_state: turn === 2
+        ? { current_location: '农家', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' }
+        : { current_location: '乡道', elapsed_time: '1天' },
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮。', 'v1', '继续')
+  await callHost(host, 'summarize', { gameId: GAME })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.cur_time, '0407-10-21 16:00')
+  assert.equal(view.protagonist.gender_age, '男·1天')
+
+  assert.deepEqual(await callHost(host, 'calibrate-time', { gameId: GAME, mode: 'current', time: '0407-10-21 18:00' }), {
+    ok: true, mode: 'current', baseline_time: '0407-10-20 15:40', cur_time: '0407-10-21 18:00', changed: 1, affectedTurns: [3],
+  })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.cur_time, entry.prev_scene_time, entry.baseline_time]), [
+    [2, '0407-10-20 16:00', null, '0407-10-20 15:40'],
+    [3, '0407-10-21 18:00', '0407-10-20 18:00', '0407-10-20 15:40'],
+  ])
+  assert.equal(view.protagonist.gender_age, '男·1天')
+  assert.equal(view.importantCharacters.rows[0].gender_age, '女·约2个月')
+  assert.deepEqual(view.rows.map(item => item.summary), ['校准第2轮', '校准第3轮'])
+  const sameSaves = host.calls.saveTurnData.length
+  assert.deepEqual(await callHost(host, 'calibrate-time', { gameId: GAME, mode: 'current', time: '0407-10-21 18:00' }), {
+    ok: true, mode: 'current', baseline_time: '0407-10-20 15:40', cur_time: '0407-10-21 18:00', changed: 0, affectedTurns: [],
+  })
+  assert.equal(host.calls.saveTurnData.length, sameSaves)
+  await assert.rejects(callHost(host, 'calibrate-time', { gameId: GAME, mode: 'current', time: '0407-10-21 15:00' }), /早于基线/)
+  assert.equal(host.calls.saveTurnData.length, sameSaves)
+
+  assert.deepEqual(await callHost(host, 'calibrate-time', { gameId: GAME, mode: 'baseline', time: '0407-10-20 16:40' }), {
+    ok: true, mode: 'baseline', baseline_time: '0407-10-20 16:40', cur_time: '0407-10-21 19:00', changed: 2, affectedTurns: [2, 3],
+  })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.cur_time, entry.prev_scene_time, entry.baseline_time]), [
+    [2, '0407-10-20 17:00', null, '0407-10-20 16:40'],
+    [3, '0407-10-21 19:00', '0407-10-20 19:00', '0407-10-20 16:40'],
+  ])
+  assert.equal(view.protagonist.gender_age, '男·1天')
+  assert.deepEqual(view.protagonist.age_anchor, { kind: 'birth', time: '0407-10-20 15:45' })
+  assert.deepEqual(view.importantCharacters.rows[0].age_anchor, { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true })
+  assert.deepEqual(view.rows.map(item => item.summary), ['校准第2轮', '校准第3轮'])
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'time' && entry.level === 'info' && entry.message === '当前时间已校准'))
+  assert.ok(logs.some(entry => entry.stage === 'time' && entry.level === 'info' && entry.message === '计时基线已校准'))
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'calibrate-time', { gameId: GAME, mode: 'other', time: '0407-10-21 19:00' }), /校准方式只能是/)
+  await assert.rejects(callHost(host, 'calibrate-time', { gameId: GAME, mode: 'current', time: '2026/10/21 19:00' }), /校准时间格式/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  const errorLogs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(errorLogs.some(entry => entry.stage === 'time' && entry.level === 'error' && entry.message === '校准时间失败'))
+
+  const emptyHost = createFakeHost()
+  await assert.rejects(callHost(emptyHost, 'calibrate-time', { gameId: GAME, mode: 'current', time: '0407-10-21 19:00' }), /还没有启用代码计时的记录/)
 })

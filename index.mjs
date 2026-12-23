@@ -37,6 +37,7 @@ export function apply(ctx) {
   registerHandle('update-quests', async args => service.updateQuestsState(args?.gameId, args?.rows))
   registerHandle('update-characters', async args => service.updateCharactersState(args?.gameId, args?.rows))
   registerHandle('update-elapsed', async args => service.updateElapsedState(args?.gameId, args?.entryTurn, args?.elapsed_time))
+  registerHandle('calibrate-time', async args => service.calibrateTimeState(args?.gameId, args?.mode, args?.time))
   registerHandle('restore-tables', async args => service.restoreTablesState(args?.gameId, args?.exported))
   registerHandle('settings', async args => service.readSettings(args?.gameId))
   registerHandle('set-auto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
