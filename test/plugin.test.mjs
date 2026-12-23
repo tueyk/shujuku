@@ -192,7 +192,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -1056,4 +1056,74 @@ test('全局状态校验失败不写纪要，修正后可同时保存；省略 g
   assert.equal(view.globalState, null)
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
   assert.equal(host2.records[0].data.kind, 'chronicle-delta')
+})
+
+test('手动编辑全局数据表：只改全局字段并保留同轮纪要，校验失败不写入', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({ rows: [fields(2, { summary: '第一条' })], global_state: globalState() })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  const patch = {
+    current_location: '城东·诊所',
+    cur_time: '0407-10-20 10:30',
+    prev_scene_time: '0407-10-20 09:00',
+    elapsed_time: '1小时30分',
+  }
+  assert.deepEqual(await callHost(host, 'updateGlobal', { gameId: GAME, patch }), { ok: true })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.globalState.cur_time, '0407-10-20 10:30')
+  assert.equal(view.globalState.prev_scene_time, '0407-10-20 09:00')
+  assert.equal(view.globalState.elapsed_time, '1小时30分')
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.rows[0].summary, '第一条')
+  assert.equal(view.coveredThrough, 2)
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.kind, 'shujuku-data')
+  assert.equal(record.data.tables.chronicle.rows[0].code_index, 'AM0001')
+  assert.equal(record.data.tables.globalState.current_location, '城东·诊所')
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'updateGlobal', {
+    gameId: GAME, patch: { cur_time: '2024/01/01 00:00' },
+  }), /当前时间格式/)
+  await assert.rejects(callHost(host, 'updateGlobal', {
+    gameId: GAME, patch: { elapsed_time: '3 小时' },
+  }), /经过的时间格式/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.cur_time, '0407-10-20 10:30')
+  assert.equal(view.globalState.elapsed_time, '1小时30分')
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'global' && entry.level === 'info' && entry.message === '全局数据已保存'))
+  assert.ok(logs.some(entry => entry.stage === 'global' && entry.level === 'error' && entry.message === '保存全局数据失败'))
+})
+
+test('手动编辑全局数据：同一轮没有纪要及时也可保存，之后整理会保留它', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host, 'updateGlobal', { gameId: GAME, patch: globalState() }), { ok: true })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(host.records.length, 1)
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.equal(host.records[0].data.tables.chronicle, undefined)
+  assert.equal(host.records[0].data.tables.globalState.cur_time, '0407-10-20 09:00')
+
+  host.setRunTask(submitRows([fields(2, { summary: '整理后保留手动全局数据' })]))
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(host.records.length, 1)
+  assert.equal(host.records[0].data.tables.chronicle.rows[0].code_index, 'AM0001')
+  assert.equal(host.records[0].data.tables.globalState.elapsed_time, '0分')
 })

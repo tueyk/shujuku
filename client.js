@@ -110,6 +110,7 @@ window.__ModuleLoader__.load({
       const [summarizing, setSummarizing] = React.useState(false)
       const [editing, setEditing] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
+      const [globalDraft, setGlobalDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -187,6 +188,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setEditing(null)
         setDraft(null)
+        setGlobalDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -242,23 +244,46 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const startGlobalEdit = () => {
+        if (!gameId || !globalState || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__global__')
+        setGlobalDraft({
+          current_location: globalState.current_location,
+          cur_time: globalState.cur_time,
+          prev_scene_time: globalState.prev_scene_time || '',
+          elapsed_time: globalState.elapsed_time,
+        })
+        setError('')
+        setNotice('')
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
         setDraft(null)
+        setGlobalDraft(null)
       }
 
       const saveEdit = async () => {
-        if (!gameId || !editing || !draft || saving) return
+        if (!gameId || !editing || saving) return
+        const editingGlobal = editing === '__global__'
+        if (editingGlobal ? !globalDraft : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
         try {
-          await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
+          if (editingGlobal) {
+            await call(ui, 'updateGlobal', { gameId, patch: { ...globalDraft } })
+          } else {
+            await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
+          }
           if (!mountedRef.current) return
           setEditing(null)
           setDraft(null)
-          setNotice('已保存。')
+          setGlobalDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -421,6 +446,13 @@ window.__ModuleLoader__.load({
               onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })),
             }))
 
+      const renderGlobalField = (key, label, placeholder) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
+        h('span', { className: 'sj-label' }, label),
+        h('input', {
+          className: 'sj-input', type: 'text', value: globalDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving,
+          onChange: event => setGlobalDraft(prev => ({ ...prev, [key]: event.target.value })),
+        }))
+
       return h('div', { className: 'sj-panel' },
         h('style', null, CSS),
         h('div', { className: 'sj-head' },
@@ -447,15 +479,32 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
         globalState
           ? h('div', { className: 'sj-global' },
-              h('div', { className: 'sj-global-title' }, `全局数据表（第 ${globalState.turn} 轮更新）`),
-              h('span', { className: 'sj-global-label' }, '当前地点'),
-              h('span', { className: 'sj-global-value' }, globalState.current_location),
-              h('span', { className: 'sj-global-label' }, '当前时间'),
-              h('span', { className: 'sj-global-value' }, globalState.cur_time),
-              h('span', { className: 'sj-global-label' }, '上轮场景时间'),
-              h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
-              h('span', { className: 'sj-global-label' }, '经过的时间'),
-              h('span', { className: 'sj-global-value' }, globalState.elapsed_time))
+              editing === '__global__' && globalDraft
+                ? h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title' }, '编辑全局数据表'),
+                    renderGlobalField('current_location', '当前地点', '只写本级场景名'),
+                    renderGlobalField('cur_time', '当前时间', 'YYYY-MM-DD HH:MM'),
+                    renderGlobalField('prev_scene_time', '上轮场景时间', '可留空；YYYY-MM-DD HH:MM'),
+                    renderGlobalField('elapsed_time', '经过的时间', '如 3小时20分、2天、0分'),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, `全局数据表（第 ${globalState.turn} 轮更新）`),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startGlobalEdit,
+                      }, '编辑')),
+                    h('span', { className: 'sj-global-label' }, '当前地点'),
+                    h('span', { className: 'sj-global-value' }, globalState.current_location),
+                    h('span', { className: 'sj-global-label' }, '当前时间'),
+                    h('span', { className: 'sj-global-value' }, globalState.cur_time),
+                    h('span', { className: 'sj-global-label' }, '上轮场景时间'),
+                    h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
+                    h('span', { className: 'sj-global-label' }, '经过的时间'),
+                    h('span', { className: 'sj-global-value' }, globalState.elapsed_time)))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
