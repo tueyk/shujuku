@@ -220,6 +220,7 @@ window.__ModuleLoader__.load({
       const protagonist = view?.protagonist ?? null
       const options = view?.options ?? null
       const skills = view?.protagonistSkills ?? null
+      const inventory = view?.inventory ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -718,6 +719,15 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-label' }, skill.skill_type),
                           h('span', { className: 'sj-global-value' }, `${skill.skill_name}${skill.skill_level ? ` · ${skill.skill_level}` : ''}${skill.effect_desc ? ` — ${skill.effect_desc}` : ''}`))))
                       : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。')))
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, inventory ? `背包物品表（第 ${inventory.turn} 轮更新）` : '背包物品表'),
+              inventory && inventory.rows.length
+                ? h(React.Fragment, null, inventory.rows.map((item, index) => h(React.Fragment, { key: `${item.item_name}-${index}` },
+                    h('span', { className: 'sj-global-label' }, item.category || '物品'),
+                    h('span', { className: 'sj-global-value' }, `${item.item_name} ×${item.quantity}${item.description ? ` — ${item.description}` : ''}`))))
+                : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。'))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
