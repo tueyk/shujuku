@@ -212,6 +212,7 @@ window.__ModuleLoader__.load({
       const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
       const globalState = view?.globalState ?? null
       const protagonist = view?.protagonist ?? null
+      const options = view?.options ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -583,6 +584,21 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-label' }, '性格特点'),
                           h('span', { className: 'sj-global-value' }, protagonist.personality || '—'))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成主角信息，可点「新建」手工填写。')))
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, options ? `选项表（第 ${options.turn} 轮更新）` : '选项表'),
+              options
+                ? h(React.Fragment, null,
+                    h('span', { className: 'sj-global-label' }, '选项一'),
+                    h('span', { className: 'sj-global-value' }, options.option_1),
+                    h('span', { className: 'sj-global-label' }, '选项二'),
+                    h('span', { className: 'sj-global-value' }, options.option_2),
+                    h('span', { className: 'sj-global-label' }, '选项三'),
+                    h('span', { className: 'sj-global-value' }, options.option_3),
+                    h('span', { className: 'sj-global-label' }, '选项四'),
+                    h('span', { className: 'sj-global-value' }, options.option_4))
+                : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，整理后显示。'))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {

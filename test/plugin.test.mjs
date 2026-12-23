@@ -4,6 +4,7 @@ import { apply } from '../index.mjs'
 import { RECORD_VERSION } from '../lib/chronicle.mjs'
 import { normalizeGlobalState } from '../lib/global-state.mjs'
 import { normalizeProtagonistInfo } from '../lib/protagonist.mjs'
+import { normalizeOptionsInfo } from '../lib/options.mjs'
 
 const GAME = 'g1'
 const encoder = new TextEncoder()
@@ -40,6 +41,16 @@ function protagonist(overrides = {}) {
     occupation: '调查员',
     past_experience: '曾在旧档案室任职',
     personality: '谨慎，寡言',
+    ...overrides,
+  }
+}
+
+function options(overrides = {}) {
+  return {
+    option_1: '主角向掌柜打听失踪货物线索',
+    option_2: '主角留在原地暗中观察来客',
+    option_3: '主角递出清水安抚受惊的同行者',
+    option_4: '主角借机凑近低声试探对方真实意图',
     ...overrides,
   }
 }
@@ -209,7 +220,7 @@ test('apply 注册处理函数与 turnSection，新对局读取为空', async ()
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -1311,4 +1322,49 @@ test('手动编辑主角信息表：保留同轮纪要与其它表，校验失�
   assert.equal(host2.records[0].data.kind, 'shujuku-data')
   assert.equal(host2.records[0].data.tables.chronicle, undefined)
   assert.equal(host2.records[0].data.tables.protagonist.occupation, '调查员')
+})
+
+test('选项表：整理时随纪要生成四项下一轮选项，省略时沿用上一条，编辑/删除/重置纪要不改它', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆内有人低声交谈。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '生成下一步选项' })],
+      options: options(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  assert.ok(host.calls.runTask[0].prompt.includes('选项表'))
+  assert.ok(host.calls.runTask[0].prompt.includes('尚未生成选项'))
+  assert.ok(host.calls.runTask[0].prompt.includes('options'))
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.deepEqual(host.records[0].data.tables.options, normalizeOptionsInfo(options()))
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.options, { turn: 2, textVersion: 'v1', ...options() })
+  let logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'save' && entry.detail.includes('"optionsCount":4')))
+
+  // 下一次整理省略 options：纪要照常保存，选项沿用上一条可见记录
+  host.addTurn('第三轮正文：掌柜递出旧账册。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(3, { summary: '未提交选项的整理' })]))
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  assert.ok(host.calls.runTask[1].prompt.includes('已有选项'))
+  assert.ok(host.calls.runTask[1].prompt.includes('主角向掌柜打听失踪货物线索'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.options.turn, 2)
+  assert.equal(view.options.option_4, '主角借机凑近低声试探对方真实意图')
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+
+  // 编辑、删除纪要及重置纪要都不改选项表
+  await callHost(host, 'update', { gameId: GAME, codeIndex: 'AM0001', patch: { summary: '改过的第一条' } })
+  assert.equal(host.records.find(record => record.turn === 2).data.tables.options.option_1, '主角向掌柜打听失踪货物线索')
+  await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0002' })
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.options.turn, 2)
+  assert.equal(view.options.option_3, '主角递出清水安抚受惊的同行者')
 })

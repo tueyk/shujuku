@@ -235,6 +235,9 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(prompt.includes('主角信息表'))
   assert.ok(prompt.includes('尚未建立主角信息'))
   assert.ok(prompt.includes('protagonist'))
+  assert.ok(prompt.includes('选项表'))
+  assert.ok(prompt.includes('尚未生成选项'))
+  assert.ok(prompt.includes('options'))
   const withGlobal = buildSummaryPrompt({
     rows,
     storyTurns: [{ turn: 7, input: '继续前行', text: '主角走向城东。' }],
@@ -253,7 +256,11 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   for (const key of ['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time']) {
     assert.ok(schema.properties.global_state.properties[key])
   }
-  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist'])
+  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist', 'options'])
+  assert.equal(schema.properties.options.type, 'object')
+  for (const key of ['option_1', 'option_2', 'option_3', 'option_4']) {
+    assert.ok(schema.properties.options.properties[key])
+  }
   assert.equal(schema.properties.protagonist.type, 'object')
   for (const key of ['char_name', 'gender_age', 'appearance', 'occupation', 'past_experience', 'personality']) {
     assert.ok(schema.properties.protagonist.properties[key])

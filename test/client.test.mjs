@@ -26,6 +26,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('主角信息表'))
   assert.ok(source.includes("call(ui, 'updateProtagonist', { gameId, patch: { ...protagonistDraft } })"))
   assert.ok(source.includes('尚未生成主角信息'))
+  assert.ok(source.includes('选项表'))
+  assert.ok(source.includes('尚未生成下一轮选项'))
+  assert.ok(source.includes('options.option_4'))
 
   const React = {
     createElement() {},
