@@ -14,6 +14,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes("call(ui, 'reset', { gameId })"))
   assert.ok(source.includes('确定删除这条纪要吗'))
   assert.ok(source.includes("call(ui, 'delete', { gameId, codeIndex })"))
+  assert.ok(source.includes('每轮自动整理'))
+  assert.ok(source.includes("call(ui, 'settings', { gameId })"))
+  assert.ok(source.includes("call(ui, 'setAuto', { gameId, enabled: next })"))
 
   const React = {
     createElement() {},

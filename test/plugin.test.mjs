@@ -23,6 +23,8 @@ function fields(i = 1, overrides = {}) {
 function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
   const handlers = new Map()
   const effectCleanups = []
+  const settledHandlers = []
+  const gameDataMap = new Map()
   const records = []
   const turns = new Map([[1, { input: '', text: '开场白：故事开始。' }]])
   const versions = new Map([[1, 'v1']])
@@ -36,6 +38,13 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
     ...(turnDataPage ? { capabilities: { turnDataPage: 1 } } : {}),
     handle(route, fn) { handlers.set(route, fn) },
     turnSection(def) { turnSectionDef = def },
+    onTurnSettled(fn) {
+      settledHandlers.push(fn)
+      return () => {
+        const index = settledHandlers.indexOf(fn)
+        if (index >= 0) settledHandlers.splice(index, 1)
+      }
+    },
     async getTurnState({ gameId }) {
       if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
       return {
@@ -88,6 +97,17 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
       calls.runTask.push(input)
       return await runTask(input)
     },
+    async readGameData({ gameId }) {
+      if (gameId !== state.gameId) return null
+      const value = gameDataMap.get(gameId)
+      return value === undefined ? null : structuredClone(value)
+    },
+    async saveGameData({ gameId, data }) {
+      if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
+      if (data === undefined) throw new TypeError('data 不能省略')
+      if (data === null) gameDataMap.delete(gameId)
+      else gameDataMap.set(gameId, structuredClone(data))
+    },
   }
 
   const ctx = {
@@ -103,11 +123,19 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
     handlers,
     calls,
     records,
+    gameDataMap,
+    settledHandlers,
     state,
     versions,
     turns,
     get turnSectionDef() { return turnSectionDef },
     setRunTask(fn) { runTask = fn },
+    async triggerSettled(info = {}) {
+      const payload = { gameId: GAME, greeting: false, ...info }
+      const results = []
+      for (const handler of settledHandlers.slice()) results.push(await handler(payload))
+      return Promise.all(results)
+    },
     addTurn(text, version = 'v1', input = '') {
       const turn = state.turn + 1
       turns.set(turn, { input, text })
@@ -144,7 +172,8 @@ async function callHost(host, route, args) {
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/summarize', 'shujuku/update'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update'])
+  assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false })
@@ -683,4 +712,138 @@ test('删光全部纪要后仍保留整理进度，重置后可重新生成', as
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
   assert.deepEqual(view.rows.map(item => item.summary), ['删光重置后重新整理'])
+})
+
+test('自动整理设置：默认关闭，按局保存在整局数据，非法开关拒绝', async () => {
+  const host = createFakeHost()
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false })
+  assert.deepEqual(await callHost(host, 'setAuto', { gameId: GAME, enabled: true }), { ok: true, autoSummarize: true })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true })
+  assert.deepEqual(host.gameDataMap.get(GAME), { autoSummarize: true })
+  assert.equal(host.calls.runTask.length, 0) // 仅开启设置不立即调用模型
+
+  await assert.rejects(callHost(host, 'setAuto', { gameId: GAME, enabled: 'yes' }), /布尔值/)
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true })
+  assert.deepEqual(await callHost(host, 'setAuto', { gameId: GAME, enabled: false }), { ok: true, autoSummarize: false })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false })
+  assert.ok((await callHost(host, 'logs', { limit: 100 })).entries.some(entry => entry.stage === 'settings' && entry.level === 'error'))
+})
+
+test('自动整理：开启后回合结束触发，关闭后不调用模型，开场白通知忽略', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：推门进茶馆。', 'v1', '推门进去')
+  let runCount = 0
+  host.setRunTask(async input => {
+    runCount += 1
+    const row = runCount === 1
+      ? fields(2, { summary: '自动整理第一条' })
+      : fields(3, { summary: '自动整理第二条' })
+    const result = await input.tools[0].execute({ rows: [row] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+
+  // 默认关闭：回合结束通知不会调用整理
+  await host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  assert.equal(host.calls.runTask.length, 0)
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows, [])
+
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await host.triggerSettled({ turn: 1, textVersion: 'v1', greeting: true })
+  assert.equal(host.calls.runTask.length, 0)
+
+  await host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  assert.equal(host.calls.runTask.length, 1)
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['自动整理第一条'])
+  assert.equal(view.coveredThrough, 2)
+  let logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '回合已结束，安排自动整理'))
+  assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '自动整理完成' && entry.detail.includes('"added":1')))
+
+  // 关闭后新回合不自动整理
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: false })
+  host.addTurn('第三轮正文：掌柜递出旧账册。', 'v1', '翻看账册')
+  await host.triggerSettled({ turn: 3, textVersion: 'v1' })
+  assert.equal(host.calls.runTask.length, 1)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.coveredThrough, 2)
+
+  // 再次开启后，下一次回合结束会补上待整理的新增轮次
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await host.triggerSettled({ turn: 3, textVersion: 'v1' })
+  assert.equal(host.calls.runTask.length, 2)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['自动整理第一条', '自动整理第二条'])
+  assert.equal(view.coveredThrough, 3)
+})
+
+test('自动整理排队：当前整理进行中又有新回合结束，完成当前后继续整理新增轮次', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  host.addTurn('第二轮正文：进入茶馆。', 'v1', '进入茶馆')
+  let releaseEntered
+  let releaseGate
+  const entered = new Promise(resolve => { releaseEntered = resolve })
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  let runs = 0
+  host.setRunTask(async input => {
+    runs += 1
+    const index = runs
+    const tool = input.tools[0]
+    if (index === 1) {
+      releaseEntered()
+      await gate
+      const result = await tool.execute({ rows: [fields(2, { summary: '自动第一轮' })] })
+      assert.equal(result.ok, true)
+      return { text: 'ok' }
+    }
+    const result = await tool.execute({ rows: [fields(3, { summary: '自动第二轮' })] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+
+  const firstTrigger = host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  await entered
+  host.addTurn('第三轮正文：发现账册缺页。', 'v1', '追问缺页')
+  const secondTrigger = host.triggerSettled({ turn: 3, textVersion: 'v1' })
+  releaseGate()
+  await Promise.all([firstTrigger, secondTrigger])
+
+  assert.equal(runs, 2)
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['自动第一轮', '自动第二轮'])
+  assert.equal(view.coveredThrough, 3)
+  assert.ok(host.calls.runTask[0].prompt.includes('【第 1 轮】'))
+  assert.ok(host.calls.runTask[0].prompt.includes('【第 2 轮】'))
+  assert.ok(host.calls.runTask[1].prompt.includes('起始第 3 轮，结束第 3 轮'))
+  assert.ok(host.calls.runTask[1].prompt.includes('【第 3 轮】'))
+})
+
+test('自动整理失败不抛给宿主，不写入且不自动重试；手动整理仍可重试成功', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({ rows: [{ ...fields(2), chronicle_text: '太短' }] })
+    assert.equal(result.ok, false)
+    return { text: '模型没有给出合法提交' }
+  })
+  await host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  assert.equal(host.records.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(host.calls.runTask.length, 1)
+  let logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'auto' && entry.level === 'warn' && entry.message === '自动整理未完成'))
+  assert.ok(logs.some(entry => entry.stage === 'summarize' && entry.level === 'error' && entry.message === '整理失败'))
+
+  host.setRunTask(submitRows([fields(2, { summary: '手动重试成功' })]))
+  const manual = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(manual, { ok: true, added: 1, throughTurn: 2 })
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['手动重试成功'])
 })

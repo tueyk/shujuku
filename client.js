@@ -43,6 +43,10 @@ window.__ModuleLoader__.load({
 .sj-confirm { border-color: color-mix(in srgb, var(--sj-error) 36%, var(--sj-border)); }
 .sj-btn-danger { color: var(--sj-error); background: color-mix(in srgb, var(--sj-error) 8%, var(--sj-surface)); border-color: color-mix(in srgb, var(--sj-error) 42%, var(--sj-border)); }
 .sj-btn-danger:hover:not(:disabled) { border-color: var(--sj-error); }
+.sj-auto { display: flex; align-items: flex-start; gap: 7px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--sj-border); background: var(--sj-surface); font-size: 12px; }
+.sj-auto input { margin-top: 3px; accent-color: var(--sj-accent); }
+.sj-auto-text { display: flex; flex-direction: column; gap: 2px; }
+.sj-auto-hint { color: var(--sj-muted); font-size: 11px; line-height: 1.45; }
 .sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
 .sj-list { display: flex; flex-direction: column; gap: 9px; }
 .sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
@@ -110,6 +114,9 @@ window.__ModuleLoader__.load({
       const [confirmReset, setConfirmReset] = React.useState(false)
       const [deletingCode, setDeletingCode] = React.useState(null)
       const [deleting, setDeleting] = React.useState(false)
+      const [autoSummarize, setAutoSummarize] = React.useState(false)
+      const [autoLoaded, setAutoLoaded] = React.useState(false)
+      const [autoBusy, setAutoBusy] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -127,6 +134,25 @@ window.__ModuleLoader__.load({
           if (mountedRef.current) setLogsBusy(false)
         }
       }, [ui])
+
+      const loadSettings = React.useCallback(async () => {
+        if (!gameId) {
+          if (mountedRef.current) {
+            setAutoSummarize(false)
+            setAutoLoaded(false)
+          }
+          return
+        }
+        try {
+          const result = await call(ui, 'settings', { gameId })
+          if (mountedRef.current) {
+            setAutoSummarize(result?.autoSummarize === true)
+            setAutoLoaded(true)
+          }
+        } catch {
+          if (mountedRef.current) setAutoLoaded(false)
+        }
+      }, [ui, gameId])
 
       const load = React.useCallback(async (options = {}) => {
         const silent = options.silent === true
@@ -165,8 +191,12 @@ window.__ModuleLoader__.load({
         setConfirmReset(false)
         setDeletingCode(null)
         setDeleting(false)
+        setAutoSummarize(false)
+        setAutoLoaded(false)
+        setAutoBusy(false)
         load()
-      }, [gameId, load])
+        loadSettings()
+      }, [gameId, load, loadSettings])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const coveredThrough = Number(view?.coveredThrough) || 0
@@ -314,6 +344,38 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const onToggleAuto = async () => {
+        if (!gameId || !autoLoaded || autoBusy) return
+        const next = !autoSummarize
+        setAutoBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'setAuto', { gameId, enabled: next })
+          if (!mountedRef.current) return
+          const enabled = result?.autoSummarize === true
+          setAutoSummarize(enabled)
+          setNotice(enabled
+            ? '已开启自动整理：每轮正文和结算结束后会自动整理新增剧情。'
+            : '已关闭自动整理。')
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setAutoBusy(false)
+        }
+      }
+
+      const onRefresh = () => {
+        if (!gameId || loading || summarizing || saving || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
+        load({ silent: true })
+        loadLogs()
+      }
+
       const toggleLogs = () => {
         const next = !logsOpen
         setLogsOpen(next)
@@ -363,6 +425,11 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sj-head-actions' },
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+              disabled: !gameId || loading || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset,
+              onClick: onRefresh,
+            }, '刷新'),
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || !hasProgress || busyAfter,
               onClick: requestReset,
             }, resetting ? '正在重置…' : '重置本局纪要'),
@@ -373,6 +440,21 @@ window.__ModuleLoader__.load({
             }, summarizing ? '正在整理…' : '整理纪要'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
+        h('label', { className: 'sj-auto' },
+          h('input', {
+            type: 'checkbox', checked: autoSummarize,
+            disabled: !gameId || !autoLoaded || autoBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
+            onChange: onToggleAuto,
+          }),
+          h('span', { className: 'sj-auto-text' },
+            h('span', null, autoSummarize ? '每轮自动整理：已开启' : '每轮自动整理：已关闭'),
+            h('span', { className: 'sj-auto-hint' }, autoBusy
+              ? '正在保存设置…'
+              : autoLoaded
+                ? (autoSummarize
+                    ? '每轮结束自动整理；失败不自动重试，可查看调试日志或手动整理，结果可点「刷新」查看。'
+                    : '默认关闭；开启后每轮结束自动调用后台模型整理新增剧情。')
+                : '尚未读取到设置，可点「刷新」重试。'))),
         confirmReset
           ? h('div', { className: 'sj-box sj-confirm' },
               h('div', null, '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),

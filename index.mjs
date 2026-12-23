@@ -29,7 +29,23 @@ export function apply(ctx) {
   registerHandle('update', async args => service.updateRow(args?.gameId, args?.codeIndex, args?.patch))
   registerHandle('delete', async args => service.deleteRow(args?.gameId, args?.codeIndex))
   registerHandle('reset', async args => service.reset(args?.gameId))
+  registerHandle('settings', async args => service.readSettings(args?.gameId))
+  registerHandle('setAuto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
   registerHandle('logs', async args => service.readLogs({ limit: args?.limit }))
+
+  if (typeof tavern.onTurnSettled === 'function') {
+    try {
+      tavern.onTurnSettled(async info => {
+        try {
+          await service.handleTurnSettled(info)
+        } catch (error) {
+          warn('回合结束自动整理失败:', error?.message || error)
+        }
+      })
+    } catch (error) {
+      warn('注册回合结束监听失败:', error?.message || error)
+    }
+  }
 
   if (typeof tavern.turnSection === 'function') {
     try {
