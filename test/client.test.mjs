@@ -63,6 +63,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('复制角色索引'))
   assert.ok(source.includes('copyRow'))
   assert.ok(source.includes('已复制 ${row.code_index}。'))
+  assert.ok(source.includes('downloadData'))
+  assert.ok(source.includes('已开始下载当前数据。'))
+  assert.ok(source.includes('下载数据'))
 
   const React = {
     createElement() {},

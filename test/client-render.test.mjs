@@ -181,6 +181,42 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
     else delete globalThis.navigator
   }
 
+  // 下载当前数据：生成 JSON Blob 并触发 a[download]，文件名含 gameId 与当前轮次
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalCreateObjectURL = URL.createObjectURL
+  const originalRevokeObjectURL = URL.revokeObjectURL
+  let downloadedBlob = null
+  let anchor = null
+  let revoked = 0
+  URL.createObjectURL = blob => { downloadedBlob = blob; return 'blob:test-export' }
+  URL.revokeObjectURL = () => { revoked += 1 }
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true, writable: true,
+    value: { createElement(tag) { anchor = { tag, clicked: false, click() { this.clicked = true } }; return anchor } },
+  })
+  try {
+    buttonByLabel(tree, '下载数据').props.onClick()
+    tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
+    assert.ok(textOf(tree).includes('已开始下载当前数据。'))
+    assert.equal(anchor.tag, 'a')
+    assert.equal(anchor.href, 'blob:test-export')
+    assert.equal(anchor.download, 'shujuku-g1-t4.json')
+    assert.equal(anchor.clicked, true)
+    const downloaded = JSON.parse(await downloadedBlob.text())
+    assert.equal(downloaded.schema, 'shujuku-data-export')
+    assert.equal(downloaded.gameId, 'g1')
+    assert.equal(downloaded.turn, 4)
+    assert.equal(downloaded.coveredThrough, 4)
+    assert.equal(downloaded.protagonist.char_name, '沈砚')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(revoked >= 1)
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL
+    URL.revokeObjectURL = originalRevokeObjectURL
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+    else delete globalThis.document
+  }
+
   const editButton = elementsOf(tree).find(el => el.type === 'button' && textOf(el) === '编辑')
   assert.ok(editButton, '应存在全局数据卡的编辑按钮')
   editButton.props.onClick()

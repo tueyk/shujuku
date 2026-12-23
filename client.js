@@ -598,9 +598,8 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const copyData = async () => {
-        if (!view) return
-        const payload = {
+      const buildExportPayload = () => {
+        return {
           schema: 'shujuku-data-export',
           version: 1,
           gameId: gameId || null,
@@ -622,6 +621,11 @@ window.__ModuleLoader__.load({
           quests: quests ? { ...quests, rows: quests.rows.map(row => ({ ...row })) } : null,
           importantCharacters: characters ? { ...characters, rows: characters.rows.map(row => ({ ...row })) } : null,
         }
+      }
+
+      const copyData = async () => {
+        if (!view) return
+        const payload = buildExportPayload()
         const text = JSON.stringify(payload, null, 2)
         try {
           if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -632,6 +636,27 @@ window.__ModuleLoader__.load({
           }
         } catch {
           setNotice('复制失败，请在面板中手动选择内容。')
+        }
+      }
+
+      const downloadData = () => {
+        if (!view) return
+        try {
+          if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+            throw new Error('下载不可用')
+          }
+          const payload = buildExportPayload()
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+          const url = URL.createObjectURL(blob)
+          const anchor = document.createElement('a')
+          const safeGameId = String(payload.gameId || 'game').replace(/[^A-Za-z0-9_-]/g, '_')
+          anchor.href = url
+          anchor.download = `shujuku-${safeGameId}-t${payload.turn}.json`
+          anchor.click()
+          setTimeout(() => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } }, 0)
+          setNotice('已开始下载当前数据。')
+        } catch {
+          setNotice('下载失败，请改用复制数据。')
         }
       }
 
@@ -718,6 +743,11 @@ window.__ModuleLoader__.load({
               disabled: !view || loading || !!editing,
               onClick: copyData,
             }, '复制数据'),
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+              disabled: !view || loading || !!editing,
+              onClick: downloadData,
+            }, '下载数据'),
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !gameId || loading || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset,
