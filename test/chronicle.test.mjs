@@ -238,6 +238,9 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(prompt.includes('选项表'))
   assert.ok(prompt.includes('尚未生成选项'))
   assert.ok(prompt.includes('options'))
+  assert.ok(prompt.includes('主角技能表'))
+  assert.ok(prompt.includes('尚未记录主角技能'))
+  assert.ok(prompt.includes('protagonist_skills'))
   const withGlobal = buildSummaryPrompt({
     rows,
     storyTurns: [{ turn: 7, input: '继续前行', text: '主角走向城东。' }],
@@ -256,7 +259,12 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   for (const key of ['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time']) {
     assert.ok(schema.properties.global_state.properties[key])
   }
-  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist', 'options'])
+  assert.deepEqual(schema.required, ['rows', 'global_state', 'protagonist', 'options', 'protagonist_skills'])
+  assert.equal(schema.properties.protagonist_skills.type, 'array')
+  for (const key of ['skill_name', 'skill_type', 'skill_level', 'effect_desc']) {
+    assert.ok(schema.properties.protagonist_skills.items.properties[key])
+  }
+  assert.deepEqual(schema.properties.protagonist_skills.items.properties.skill_type.enum, ['主动', '被动'])
   assert.equal(schema.properties.options.type, 'object')
   for (const key of ['option_1', 'option_2', 'option_3', 'option_4']) {
     assert.ok(schema.properties.options.properties[key])

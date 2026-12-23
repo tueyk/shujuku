@@ -215,6 +215,7 @@ window.__ModuleLoader__.load({
       const globalState = view?.globalState ?? null
       const protagonist = view?.protagonist ?? null
       const options = view?.options ?? null
+      const skills = view?.protagonistSkills ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -642,6 +643,15 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-label' }, '选项四'),
                           h('span', { className: 'sj-global-value' }, options.option_4))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，可点「新建」手工填写，或整理后显示。')))
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, skills ? `主角技能表（第 ${skills.turn} 轮更新）` : '主角技能表'),
+              skills && skills.rows.length
+                ? h(React.Fragment, null, skills.rows.map((skill, index) => h(React.Fragment, { key: `${skill.skill_name}-${index}` },
+                    h('span', { className: 'sj-global-label' }, skill.skill_type),
+                    h('span', { className: 'sj-global-value' }, `${skill.skill_name}${skill.skill_level ? ` · ${skill.skill_level}` : ''}${skill.effect_desc ? ` — ${skill.effect_desc}` : ''}`))))
+                : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。'))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
