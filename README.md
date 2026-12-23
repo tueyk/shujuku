@@ -25,7 +25,7 @@
 - 轮次编号：宿主的轮次编号只增不减，回退、重新生成后的当前剧情线可能不连续（例如可见轮次为第 1、2、12 轮）。整理按当前可见的实际轮次读取和处理，不要求编号连续，也不把中间跳过的编号当成缺失轮次。
 - 注入：每轮正文请求通过宿主 `turnSection`（名称 `chronicle`）注入纪要段落，取最近至多 15 条（上游 classic 的近期窗口默认值）；若有重要角色表，则追加角色段（最多 20 名、2000 字），整段合计不超过 8000 字，超出部分写明还有多少条/名未列出。没有纪要且无角色或读取失败时不注入，不影响正文生成。
 - 复制/下载数据：面板顶部「复制数据」把当前可见视图序列化为 `shujuku-data-export` v1 JSON 复制到剪贴板（当前轮次、剧情版本、整理进度、全部纪要、八张表快照）；剪贴板不可用或写入失败时提示手动选择内容。「下载数据」用同一格式生成 JSON 文件下载（文件名 `shujuku-<gameId>-t<轮次>.json`，`gameId` 中非字母数字下划线连字符会替换为 `_`）；浏览器不支持下载时提示改用复制数据。两者都只导出当前视图，不是按轮原始记录归档。
-- 导入表格：面板顶部「导入表格」从剪贴板读取 `shujuku-data-export` v1 JSON；校验 schema/version 与至少一个非空表格快照，若导出带 `gameId` 且与当前对局不同则拒绝；确认前不调用宿主。确认后调用 `shujuku/restoreTables`，整表校验并恢复导出中非空的七张非纪要表（全局、主角、选项、技能、背包、任务、角色），写入当前锚点轮次并保留同轮纪要与未在导入中出现的表；导出里为空（`null`）的表不覆盖当前值、不会被清空。导入不改纪要与整理进度，不恢复按轮原始记录或历史分支；校验失败整次不写入并记 `import` 日志。取消或缺少确认环境时提示「已取消导入。」不写入。
+- 导入表格：面板顶部「导入表格」从剪贴板读取 `shujuku-data-export` v1 JSON；校验 schema/version 与至少一个非空表格快照，若导出带 `gameId` 且与当前对局不同则拒绝；确认前不调用宿主。确认后调用 `shujuku/restore-tables`，整表校验并恢复导出中非空的七张非纪要表（全局、主角、选项、技能、背包、任务、角色），写入当前锚点轮次并保留同轮纪要与未在导入中出现的表；导出里为空（`null`）的表不覆盖当前值、不会被清空。导入不改纪要与整理进度，不恢复按轮原始记录或历史分支；校验失败整次不写入并记 `import` 日志。取消或缺少确认环境时提示「已取消导入。」不写入。
 - 本版不做：重要角色表的世界书按行导出与角色索引、自动整理失败后的自动重试、向量/混合召回、大总结与飞行模式、世界书写入、续写、世界推演、Agent 世界书、正文优化、模板助手、完整文件导入导出/按轮原始记录恢复（仅支持见上「导入表格」的非纪要表格快照）、桌宠与旧 UI。
 
 ## 数据与限制
@@ -42,7 +42,7 @@ node --test test/*.test.mjs
 
 目录：
 
-- `index.mjs`：宿主侧入口，注册 `read` / `summarize` / `update` / `delete` / `reset` / `settings` / `setAuto` / `logs` 与各表的 `updateGlobal` / `updateProtagonist` / `updateOptions` / `updateSkills` / `updateInventory` / `updateQuests` / `updateCharacters` 处理函数，以及 `turnSection`、回合结束自动整理监听。
+- `index.mjs`：宿主侧入口，注册 `read` / `summarize` / `update` / `delete` / `reset` / `settings` / `set-auto` / `logs` 与各表的 `update-global` / `update-protagonist` / `update-options` / `update-skills` / `update-inventory` / `update-quests` / `update-characters`、`restore-tables` 处理函数，以及 `turnSection`、回合结束自动整理监听。宿主 `tavern.handle` 的名称只允许小写字母、数字和 `. _ : / -`（不能含大写字母），因此这些自定义路由都使用小写连字符形式，前缀均为 `shujuku/`。
 - `client.js`：浏览器侧 React 面板（`window.__ModuleLoader__.load`，不依赖 npm 安装）。
 - `lib/chronicle.mjs`：纪要表字段校验、编码索引、按轮增量、注入文本与整理提示词。
 - `lib/global-state.mjs`：全局数据表字段校验与当前剧情线最新状态选择。

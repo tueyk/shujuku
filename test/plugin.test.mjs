@@ -109,7 +109,10 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
   const tavern = {
     apiVersion: 8,
     ...(turnDataPage ? { capabilities: { turnDataPage: 1 } } : {}),
-    handle(route, fn) { handlers.set(route, fn) },
+    handle(route, fn) {
+      if (!/^[a-z0-9][a-z0-9._:/-]{0,95}$/.test(route)) throw new Error('handle 的 name 只能用小写字母、数字和 . _ : / -，最多 96 个字符')
+      handlers.set(route, fn)
+    },
     turnSection(def) { turnSectionDef = def },
     onTurnSettled(fn) {
       settledHandlers.push(fn)
@@ -254,7 +257,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restoreTables', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateCharacters', 'shujuku/updateGlobal', 'shujuku/updateInventory', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateQuests', 'shujuku/updateSkills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -834,14 +837,14 @@ test('删光全部纪要后仍保留整理进度，重置后可重新生成', as
 test('自动整理设置：默认关闭，按局保存在整局数据，非法开关拒绝', async () => {
   const host = createFakeHost()
   assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false })
-  assert.deepEqual(await callHost(host, 'setAuto', { gameId: GAME, enabled: true }), { ok: true, autoSummarize: true })
+  assert.deepEqual(await callHost(host, 'set-auto', { gameId: GAME, enabled: true }), { ok: true, autoSummarize: true })
   assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true })
   assert.deepEqual(host.gameDataMap.get(GAME), { autoSummarize: true })
   assert.equal(host.calls.runTask.length, 0) // 仅开启设置不立即调用模型
 
-  await assert.rejects(callHost(host, 'setAuto', { gameId: GAME, enabled: 'yes' }), /布尔值/)
+  await assert.rejects(callHost(host, 'set-auto', { gameId: GAME, enabled: 'yes' }), /布尔值/)
   assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true })
-  assert.deepEqual(await callHost(host, 'setAuto', { gameId: GAME, enabled: false }), { ok: true, autoSummarize: false })
+  assert.deepEqual(await callHost(host, 'set-auto', { gameId: GAME, enabled: false }), { ok: true, autoSummarize: false })
   assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false })
   assert.ok((await callHost(host, 'logs', { limit: 100 })).entries.some(entry => entry.stage === 'settings' && entry.level === 'error'))
 })
@@ -868,7 +871,7 @@ test('自动整理：开启后补整理已有剧情并监听回合结束，关�
   assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows, [])
 
   // 对局已有写完的非开场白剧情时，开启自动整理会立即补整理
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   await waitFor(() => host.calls.runTask.length === 1 && host.records.length === 1, '开启自动整理应立即补整理已有未整理剧情')
   await host.triggerSettled({ turn: 1, textVersion: 'v1', greeting: true })
   assert.equal(host.calls.runTask.length, 1)
@@ -881,7 +884,7 @@ test('自动整理：开启后补整理已有剧情并监听回合结束，关�
   assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '自动整理完成' && entry.detail.includes('"added":1')))
 
   // 关闭后新回合不自动整理
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: false })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: false })
   host.addTurn('第三轮正文：掌柜递出旧账册。', 'v1', '翻看账册')
   await host.triggerSettled({ turn: 3, textVersion: 'v1' })
   assert.equal(host.calls.runTask.length, 1)
@@ -889,7 +892,7 @@ test('自动整理：开启后补整理已有剧情并监听回合结束，关�
   assert.equal(view.coveredThrough, 2)
 
   // 再次开启后立即补上待整理的新增轮次
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   await waitFor(() => host.calls.runTask.length === 2 && host.records.length === 2, '再次开启应补整理待整理剧情')
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
@@ -911,7 +914,7 @@ test('自动整理：开启后补整理已有剧情并监听回合结束，关�
 test('开启自动整理：只有开场白或对局正在生成时不立即调用模型', async () => {
   const host = createFakeHost()
   host.setRunTask(submitRows([fields(2, { summary: '不应在开场白时调用' })]))
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(host.calls.runTask.length, 0)
   assert.deepEqual(host.records, [])
@@ -920,7 +923,7 @@ test('开启自动整理：只有开场白或对局正在生成时不立即调�
   busyHost.addTurn('第二轮正文。', 'v1', '继续')
   busyHost.state.generating = true
   busyHost.setRunTask(submitRows([fields(2, { summary: '忙碌后的自动整理' })]))
-  await callHost(busyHost, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(busyHost, 'set-auto', { gameId: GAME, enabled: true })
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(busyHost.calls.runTask.length, 0)
   busyHost.state.generating = false
@@ -932,7 +935,7 @@ test('开启自动整理：只有开场白或对局正在生成时不立即调�
 
 test('自动整理排队：当前整理进行中又有新回合结束，完成当前后继续整理新增轮次', async () => {
   const host = createFakeHost()
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   host.addTurn('第二轮正文：进入茶馆。', 'v1', '进入茶馆')
   let releaseEntered
   let releaseGate
@@ -975,7 +978,7 @@ test('自动整理排队：当前整理进行中又有新回合结束，完成�
 
 test('自动整理失败不抛给宿主，不写入且不自动重试；手动整理仍可重试成功', async () => {
   const host = createFakeHost()
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   host.addTurn('第二轮正文。', 'v1', '继续')
   host.setRunTask(async input => {
     const result = await input.tools[0].execute({ rows: [{ ...fields(2), chronicle_text: '太短' }] })
@@ -1000,7 +1003,7 @@ test('自动整理失败不抛给宿主，不写入且不自动重试；手动�
 
 test('自动整理遇到手动整理进行中会等待，手动完成后不重复整理同一批内容', async () => {
   const host = createFakeHost()
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   host.addTurn('第二轮正文。', 'v1', '继续')
   let releaseEntered
   let releaseGate
@@ -1170,7 +1173,7 @@ test('手动编辑全局数据表：只改全局字段并保留同轮纪要，�
     prev_scene_time: '0407-10-20 09:00',
     elapsed_time: '1小时30分',
   }
-  assert.deepEqual(await callHost(host, 'updateGlobal', { gameId: GAME, patch }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-global', { gameId: GAME, patch }), { ok: true })
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.globalState.current_location, '城东·诊所')
   assert.equal(view.globalState.cur_time, '0407-10-20 10:30')
@@ -1185,10 +1188,10 @@ test('手动编辑全局数据表：只改全局字段并保留同轮纪要，�
   assert.equal(record.data.tables.globalState.current_location, '城东·诊所')
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateGlobal', {
+  await assert.rejects(callHost(host, 'update-global', {
     gameId: GAME, patch: { cur_time: '2024/01/01 00:00' },
   }), /当前时间格式/)
-  await assert.rejects(callHost(host, 'updateGlobal', {
+  await assert.rejects(callHost(host, 'update-global', {
     gameId: GAME, patch: { elapsed_time: '3 小时' },
   }), /经过的时间格式/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
@@ -1203,7 +1206,7 @@ test('手动编辑全局数据表：只改全局字段并保留同轮纪要，�
 test('手动编辑全局数据：同一轮没有纪要及时也可保存，之后整理会保留它', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host, 'updateGlobal', { gameId: GAME, patch: globalState() }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-global', { gameId: GAME, patch: globalState() }), { ok: true })
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows, [])
   assert.equal(view.coveredThrough, 0)
@@ -1354,7 +1357,7 @@ test('手动编辑主角信息表：保留同轮纪要与其它表，校验失�
   })
   await callHost(host, 'summarize', { gameId: GAME })
 
-  assert.deepEqual(await callHost(host, 'updateProtagonist', {
+  assert.deepEqual(await callHost(host, 'update-protagonist', {
     gameId: GAME,
     patch: { occupation: '档案馆顾问', past_experience: '离开旧档案室后成为顾问' },
   }), { ok: true })
@@ -1372,8 +1375,8 @@ test('手动编辑主角信息表：保留同轮纪要与其它表，校验失�
   assert.equal(record.data.tables.protagonist.occupation, '档案馆顾问')
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateProtagonist', { gameId: GAME, patch: { char_name: '   ' } }), /人物名称不能为空/)
-  await assert.rejects(callHost(host, 'updateProtagonist', { gameId: GAME, patch: { past_experience: '甲'.repeat(301) } }), /过往经历不能超过 300 字/)
+  await assert.rejects(callHost(host, 'update-protagonist', { gameId: GAME, patch: { char_name: '   ' } }), /人物名称不能为空/)
+  await assert.rejects(callHost(host, 'update-protagonist', { gameId: GAME, patch: { past_experience: '甲'.repeat(301) } }), /过往经历不能超过 300 字/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.protagonist.occupation, '档案馆顾问')
@@ -1385,7 +1388,7 @@ test('手动编辑主角信息表：保留同轮纪要与其它表，校验失�
   // 同一轮没有纪要与全局数据时，也可先保存纯主角信息信封
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host2, 'updateProtagonist', { gameId: GAME, patch: protagonist() }), { ok: true })
+  assert.deepEqual(await callHost(host2, 'update-protagonist', { gameId: GAME, patch: protagonist() }), { ok: true })
   const view2 = await callHost(host2, 'read', { gameId: GAME })
   assert.deepEqual(view2.rows, [])
   assert.equal(view2.coveredThrough, 0)
@@ -1457,7 +1460,7 @@ test('手动编辑选项表：只改传入选项并保留同轮纪要；校验�
   })
   await callHost(host, 'summarize', { gameId: GAME })
 
-  assert.deepEqual(await callHost(host, 'updateOptions', {
+  assert.deepEqual(await callHost(host, 'update-options', {
     gameId: GAME, patch: { option_1: '主角翻看账册缺页对应的旧记录' },
   }), { ok: true })
   let view = await callHost(host, 'read', { gameId: GAME })
@@ -1474,8 +1477,8 @@ test('手动编辑选项表：只改传入选项并保留同轮纪要；校验�
   assert.equal(record.data.tables.protagonist.char_name, '沈砚')
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateOptions', { gameId: GAME, patch: { option_2: '   ' } }), /选项二不能为空/)
-  await assert.rejects(callHost(host, 'updateOptions', { gameId: GAME, patch: { option_3: '甲'.repeat(121) } }), /选项三不能超过 120 字/)
+  await assert.rejects(callHost(host, 'update-options', { gameId: GAME, patch: { option_2: '   ' } }), /选项二不能为空/)
+  await assert.rejects(callHost(host, 'update-options', { gameId: GAME, patch: { option_3: '甲'.repeat(121) } }), /选项三不能超过 120 字/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.options.option_1, '主角翻看账册缺页对应的旧记录')
@@ -1486,7 +1489,7 @@ test('手动编辑选项表：只改传入选项并保留同轮纪要；校验�
 
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host2, 'updateOptions', { gameId: GAME, patch: options() }), { ok: true })
+  assert.deepEqual(await callHost(host2, 'update-options', { gameId: GAME, patch: options() }), { ok: true })
   const view2 = await callHost(host2, 'read', { gameId: GAME })
   assert.deepEqual(view2.rows, [])
   assert.equal(view2.coveredThrough, 0)
@@ -1589,7 +1592,7 @@ test('手动编辑主角技能表：完整替换、保留同轮纪要与其它�
     { skill_name: '野外急救', skill_type: '主动', skill_level: '精通', effect_desc: '可在低光环境下快速止血' },
     { skill_name: '档案检索', skill_type: '被动', skill_level: '', effect_desc: '快速查找旧档案' },
   ]
-  assert.deepEqual(await callHost(host, 'updateSkills', { gameId: GAME, rows: nextRows }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-skills', { gameId: GAME, rows: nextRows }), { ok: true })
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.protagonistSkills.turn, 2)
   assert.deepEqual(view.protagonistSkills.rows, nextRows)
@@ -1602,10 +1605,10 @@ test('手动编辑主角技能表：完整替换、保留同轮纪要与其它�
   assert.equal(record.data.tables.protagonistSkills.rows.length, 2)
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: [nextRows[0], { ...nextRows[1], skill_name: '野外急救' }] }), /技能名称不能重复/)
-  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: [{ skill_name: '新技能', skill_type: '装备' }] }), /只能是“主动”或“被动”/)
-  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: [{ skill_name: '  ', skill_type: '主动' }] }), /技能名称不能为空/)
-  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: null }), /修改内容无效/)
+  await assert.rejects(callHost(host, 'update-skills', { gameId: GAME, rows: [nextRows[0], { ...nextRows[1], skill_name: '野外急救' }] }), /技能名称不能重复/)
+  await assert.rejects(callHost(host, 'update-skills', { gameId: GAME, rows: [{ skill_name: '新技能', skill_type: '装备' }] }), /只能是“主动”或“被动”/)
+  await assert.rejects(callHost(host, 'update-skills', { gameId: GAME, rows: [{ skill_name: '  ', skill_type: '主动' }] }), /技能名称不能为空/)
+  await assert.rejects(callHost(host, 'update-skills', { gameId: GAME, rows: null }), /修改内容无效/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.protagonistSkills.rows, nextRows)
@@ -1621,7 +1624,7 @@ test('手动编辑主角技能表：完整替换、保留同轮纪要与其它�
 
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host2, 'updateSkills', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
+  assert.deepEqual(await callHost(host2, 'update-skills', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
   const view2 = await callHost(host2, 'read', { gameId: GAME })
   assert.deepEqual(view2.rows, [])
   assert.equal(view2.coveredThrough, 0)
@@ -1720,7 +1723,7 @@ test('手动编辑背包物品表：完整替换、保留同轮纪要与其它�
     { item_name: '急救绷带', quantity: '5', description: '处理外伤的基础用品', category: '消耗品' },
     { item_name: '干粮', quantity: 2, description: '', category: '消耗品' },
   ]
-  assert.deepEqual(await callHost(host, 'updateInventory', { gameId: GAME, rows: nextRows }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-inventory', { gameId: GAME, rows: nextRows }), { ok: true })
   const expected = [
     { item_name: '急救绷带', quantity: 5, description: '处理外伤的基础用品', category: '消耗品' },
     { item_name: '干粮', quantity: 2, description: '', category: '消耗品' },
@@ -1737,10 +1740,10 @@ test('手动编辑背包物品表：完整替换、保留同轮纪要与其它�
   assert.deepEqual(record.data.tables.inventory.rows, expected)
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: [expected[0], { ...expected[1], item_name: '急救绷带' }] }), /物品名称不能重复/)
-  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: [{ item_name: '钥匙', quantity: 0 }] }), /数量必须是正整数/)
-  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: [{ item_name: '钥匙', quantity: '两把' }] }), /数量必须是正整数/)
-  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: null }), /修改内容无效/)
+  await assert.rejects(callHost(host, 'update-inventory', { gameId: GAME, rows: [expected[0], { ...expected[1], item_name: '急救绷带' }] }), /物品名称不能重复/)
+  await assert.rejects(callHost(host, 'update-inventory', { gameId: GAME, rows: [{ item_name: '钥匙', quantity: 0 }] }), /数量必须是正整数/)
+  await assert.rejects(callHost(host, 'update-inventory', { gameId: GAME, rows: [{ item_name: '钥匙', quantity: '两把' }] }), /数量必须是正整数/)
+  await assert.rejects(callHost(host, 'update-inventory', { gameId: GAME, rows: null }), /修改内容无效/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.inventory.rows, expected)
@@ -1756,7 +1759,7 @@ test('手动编辑背包物品表：完整替换、保留同轮纪要与其它�
 
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host2, 'updateInventory', { gameId: GAME, rows: [{ item_name: '铜钥匙', quantity: 1 }] }), { ok: true })
+  assert.deepEqual(await callHost(host2, 'update-inventory', { gameId: GAME, rows: [{ item_name: '铜钥匙', quantity: 1 }] }), { ok: true })
   const view2 = await callHost(host2, 'read', { gameId: GAME })
   assert.deepEqual(view2.rows, [])
   assert.equal(view2.coveredThrough, 0)
@@ -1925,7 +1928,7 @@ test('手动编辑任务与事件表：完整替换、保留同轮纪要与其�
     { ...quests()[0], current_progress: '已取得值班记录', time_limit: '剩余2天' },
     { quest_name: '采购止血药', quest_type: '支线任务', issuer: '林默' },
   ]
-  assert.deepEqual(await callHost(host, 'updateQuests', { gameId: GAME, rows: nextRows }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-quests', { gameId: GAME, rows: nextRows }), { ok: true })
   const expected = normalizeQuests(nextRows).rows
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.quests.turn, 2)
@@ -1939,10 +1942,10 @@ test('手动编辑任务与事件表：完整替换、保留同轮纪要与其�
   assert.deepEqual(record.data.tables.quests.rows, expected)
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: [expected[0], { ...expected[1], quest_name: '核查仓库失窃案' }] }), /任务名称不能重复/)
-  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: [{ quest_name: '核对账册', quest_type: '日常任务' }] }), /只能是“主线任务”或“支线任务”/)
-  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: [{ quest_name: '  ', quest_type: '支线任务' }] }), /任务名称不能为空/)
-  await assert.rejects(callHost(host, 'updateQuests', { gameId: GAME, rows: null }), /修改内容无效/)
+  await assert.rejects(callHost(host, 'update-quests', { gameId: GAME, rows: [expected[0], { ...expected[1], quest_name: '核查仓库失窃案' }] }), /任务名称不能重复/)
+  await assert.rejects(callHost(host, 'update-quests', { gameId: GAME, rows: [{ quest_name: '核对账册', quest_type: '日常任务' }] }), /只能是“主线任务”或“支线任务”/)
+  await assert.rejects(callHost(host, 'update-quests', { gameId: GAME, rows: [{ quest_name: '  ', quest_type: '支线任务' }] }), /任务名称不能为空/)
+  await assert.rejects(callHost(host, 'update-quests', { gameId: GAME, rows: null }), /修改内容无效/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.quests.rows, expected)
@@ -1958,7 +1961,7 @@ test('手动编辑任务与事件表：完整替换、保留同轮纪要与其�
 
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host2, 'updateQuests', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
+  assert.deepEqual(await callHost(host2, 'update-quests', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
   const view2 = await callHost(host2, 'read', { gameId: GAME })
   assert.deepEqual(view2.rows, [])
   assert.equal(view2.coveredThrough, 0)
@@ -1987,7 +1990,7 @@ test('手动编辑重要角色表：完整替换、保留同轮纪要与其它�
     { ...characters()[0], is_absent: '是', past_experience: '协助主角脱险后暂离城东。' },
     { ...characters()[1], name: '许七', brief_intro: '诊所学徒' },
   ]
-  assert.deepEqual(await callHost(host, 'updateCharacters', { gameId: GAME, rows: nextRows }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-characters', { gameId: GAME, rows: nextRows }), { ok: true })
   const expected = normalizeImportantCharacters(nextRows).rows
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.importantCharacters.turn, 2)
@@ -2001,11 +2004,11 @@ test('手动编辑重要角色表：完整替换、保留同轮纪要与其它�
   assert.deepEqual(record.data.tables.importantCharacters.rows, expected)
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'updateCharacters', { gameId: GAME, rows: [expected[0], { ...expected[1], name: '林默' }] }), /角色姓名不能重复/)
-  await assert.rejects(callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ name: '许七', is_absent: '可能' }] }), /只能是“是”或“否”/)
-  await assert.rejects(callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ name: '许七', brief_intro: '甲'.repeat(16) }] }), /一句话介绍不能超过 15 字/)
-  await assert.rejects(callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ name: '  ' }] }), /角色姓名不能为空/)
-  await assert.rejects(callHost(host, 'updateCharacters', { gameId: GAME, rows: null }), /修改内容无效/)
+  await assert.rejects(callHost(host, 'update-characters', { gameId: GAME, rows: [expected[0], { ...expected[1], name: '林默' }] }), /角色姓名不能重复/)
+  await assert.rejects(callHost(host, 'update-characters', { gameId: GAME, rows: [{ name: '许七', is_absent: '可能' }] }), /只能是“是”或“否”/)
+  await assert.rejects(callHost(host, 'update-characters', { gameId: GAME, rows: [{ name: '许七', brief_intro: '甲'.repeat(16) }] }), /一句话介绍不能超过 15 字/)
+  await assert.rejects(callHost(host, 'update-characters', { gameId: GAME, rows: [{ name: '  ' }] }), /角色姓名不能为空/)
+  await assert.rejects(callHost(host, 'update-characters', { gameId: GAME, rows: null }), /修改内容无效/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.importantCharacters.rows, expected)
@@ -2021,7 +2024,7 @@ test('手动编辑重要角色表：完整替换、保留同轮纪要与其它�
 
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
-  assert.deepEqual(await callHost(host2, 'updateCharacters', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
+  assert.deepEqual(await callHost(host2, 'update-characters', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
   const view2 = await callHost(host2, 'read', { gameId: GAME })
   assert.deepEqual(view2.rows, [])
   assert.equal(view2.coveredThrough, 0)
@@ -2065,13 +2068,13 @@ test('八张表同轮共存：一次整理保存全部，再逐一手工维护�
     assert.ok(tables[key], `信封应包含 ${key}`)
   }
 
-  await callHost(host, 'updateGlobal', { gameId: GAME, patch: { current_location: '城东·诊所' } })
-  await callHost(host, 'updateProtagonist', { gameId: GAME, patch: { occupation: '档案馆顾问' } })
-  await callHost(host, 'updateOptions', { gameId: GAME, patch: { option_1: '主角先去城东诊所' } })
-  await callHost(host, 'updateSkills', { gameId: GAME, rows: [skills()[0]] })
-  await callHost(host, 'updateInventory', { gameId: GAME, rows: [inventory()[1]] })
-  await callHost(host, 'updateQuests', { gameId: GAME, rows: [{ ...quests()[0], current_progress: '已取得值班记录' }] })
-  await callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ ...characters()[0], is_absent: '是' }] })
+  await callHost(host, 'update-global', { gameId: GAME, patch: { current_location: '城东·诊所' } })
+  await callHost(host, 'update-protagonist', { gameId: GAME, patch: { occupation: '档案馆顾问' } })
+  await callHost(host, 'update-options', { gameId: GAME, patch: { option_1: '主角先去城东诊所' } })
+  await callHost(host, 'update-skills', { gameId: GAME, rows: [skills()[0]] })
+  await callHost(host, 'update-inventory', { gameId: GAME, rows: [inventory()[1]] })
+  await callHost(host, 'update-quests', { gameId: GAME, rows: [{ ...quests()[0], current_progress: '已取得值班记录' }] })
+  await callHost(host, 'update-characters', { gameId: GAME, rows: [{ ...characters()[0], is_absent: '是' }] })
 
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
@@ -2219,7 +2222,7 @@ test('八张表快照随当前剧情线与轮次版本可见：回退读第2轮�
 
 test('自动整理跨回合：省略表的回合沿用快照，手工维护后下一轮自动整理带入新值，回退恢复', async () => {
   const host = createFakeHost()
-  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
   host.addTurn('第二轮正文：茶馆会面。', 'v1', '继续')
   let runs = 0
   host.setRunTask(async input => {
@@ -2267,13 +2270,13 @@ test('自动整理跨回合：省略表的回合沿用快照，手工维护后�
   assert.equal(view.importantCharacters.turn, 2)
 
   // 第三轮手工维护七张非纪要表：保存到第 3 轮信封
-  await callHost(host, 'updateGlobal', { gameId: GAME, patch: { current_location: '城东·诊所' } })
-  await callHost(host, 'updateProtagonist', { gameId: GAME, patch: { occupation: '档案馆顾问' } })
-  await callHost(host, 'updateOptions', { gameId: GAME, patch: { option_1: '主角前往城东诊所' } })
-  await callHost(host, 'updateSkills', { gameId: GAME, rows: [skills()[1]] })
-  await callHost(host, 'updateInventory', { gameId: GAME, rows: [inventory()[1]] })
-  await callHost(host, 'updateQuests', { gameId: GAME, rows: [{ ...quests()[0], current_progress: '已取得值班记录' }] })
-  await callHost(host, 'updateCharacters', { gameId: GAME, rows: [{ ...characters()[0], is_absent: '是' }] })
+  await callHost(host, 'update-global', { gameId: GAME, patch: { current_location: '城东·诊所' } })
+  await callHost(host, 'update-protagonist', { gameId: GAME, patch: { occupation: '档案馆顾问' } })
+  await callHost(host, 'update-options', { gameId: GAME, patch: { option_1: '主角前往城东诊所' } })
+  await callHost(host, 'update-skills', { gameId: GAME, rows: [skills()[1]] })
+  await callHost(host, 'update-inventory', { gameId: GAME, rows: [inventory()[1]] })
+  await callHost(host, 'update-quests', { gameId: GAME, rows: [{ ...quests()[0], current_progress: '已取得值班记录' }] })
+  await callHost(host, 'update-characters', { gameId: GAME, rows: [{ ...characters()[0], is_absent: '是' }] })
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.coveredThrough, 3)
   assert.equal(view.globalState.turn, 3)
@@ -2341,7 +2344,7 @@ test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与�
     quests: { rows: quests() },
     importantCharacters: { rows: characters() },
   }
-  assert.deepEqual(await callHost(host, 'restoreTables', { gameId: GAME, exported }), { ok: true, restored: 7 })
+  assert.deepEqual(await callHost(host, 'restore-tables', { gameId: GAME, exported }), { ok: true, restored: 7 })
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
   assert.equal(view.rows[0].summary, '导入前纪要')
@@ -2364,7 +2367,7 @@ test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与�
     globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null,
     importantCharacters: { rows: [characters()[0]] },
   }
-  assert.deepEqual(await callHost(host, 'restoreTables', { gameId: GAME, exported: partial }), { ok: true, restored: 1 })
+  assert.deepEqual(await callHost(host, 'restore-tables', { gameId: GAME, exported: partial }), { ok: true, restored: 1 })
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.globalState.current_location, '城东·诊所')
   assert.equal(view.protagonist.char_name, '沈砚')
@@ -2376,10 +2379,10 @@ test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与�
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: { ...exported, version: 2 } }), /导入数据格式不受支持/)
-  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: { ...exported, importantCharacters: { rows: [{ name: '林默', is_absent: '可能' }] } } }), /只能是“是”或“否”/)
-  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: { schema: 'shujuku-data-export', version: 1 } }), /没有可恢复的表格快照/)
-  await assert.rejects(callHost(host, 'restoreTables', { gameId: GAME, exported: null }), /导入数据无效/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...exported, version: 2 } }), /导入数据格式不受支持/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...exported, importantCharacters: { rows: [{ name: '林默', is_absent: '可能' }] } } }), /只能是“是”或“否”/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { schema: 'shujuku-data-export', version: 1 } }), /没有可恢复的表格快照/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: null }), /导入数据无效/)
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.importantCharacters.rows.length, 1)

@@ -271,13 +271,13 @@ test('client.js Panel：七张非纪要表的手工编辑保存分别调用正�
     tree = harness.render(render)
   }
   const configs = [
-    { title: '全局数据表（第 4 轮更新）', editTitle: '编辑全局数据表', route: 'shujuku/updateGlobal', check: args => args.patch.current_location === '城东·诊所' && args.patch.elapsed_time === '1小时30分' },
-    { title: '主角信息表（第 4 轮更新）', editTitle: '编辑主角信息表', route: 'shujuku/updateProtagonist', check: args => args.patch.char_name === '沈砚' && args.patch.past_experience === '曾在旧档案室任职' },
-    { title: '选项表（第 4 轮更新）', editTitle: '编辑选项表', route: 'shujuku/updateOptions', check: args => args.patch.option_1 === '主角先去城东诊所' && args.patch.option_4 === '主角低声试探掌柜' },
-    { title: '主角技能表（第 4 轮更新）', editTitle: '编辑主角技能表', route: 'shujuku/updateSkills', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].skill_name === '野外急救' && args.rows[0].skill_type === '主动' },
-    { title: '背包物品表（第 4 轮更新）', editTitle: '编辑背包物品表', route: 'shujuku/updateInventory', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].item_name === '铜钥匙' && args.rows[0].quantity === '1' },
-    { title: '任务与事件表（第 4 轮更新）', editTitle: '编辑任务与事件表', route: 'shujuku/updateQuests', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].quest_name === '核查仓库失窃案' && args.rows[0].quest_type === '主线任务' && args.rows[0].current_progress === '刚接手' },
-    { title: '重要角色表（第 4 轮更新）', editTitle: '编辑重要角色表', route: 'shujuku/updateCharacters', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].name === '林默' && args.rows[0].is_absent === '否' && args.rows[0].key_items === '旧药箱' },
+    { title: '全局数据表（第 4 轮更新）', editTitle: '编辑全局数据表', route: 'shujuku/update-global', check: args => args.patch.current_location === '城东·诊所' && args.patch.elapsed_time === '1小时30分' },
+    { title: '主角信息表（第 4 轮更新）', editTitle: '编辑主角信息表', route: 'shujuku/update-protagonist', check: args => args.patch.char_name === '沈砚' && args.patch.past_experience === '曾在旧档案室任职' },
+    { title: '选项表（第 4 轮更新）', editTitle: '编辑选项表', route: 'shujuku/update-options', check: args => args.patch.option_1 === '主角先去城东诊所' && args.patch.option_4 === '主角低声试探掌柜' },
+    { title: '主角技能表（第 4 轮更新）', editTitle: '编辑主角技能表', route: 'shujuku/update-skills', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].skill_name === '野外急救' && args.rows[0].skill_type === '主动' },
+    { title: '背包物品表（第 4 轮更新）', editTitle: '编辑背包物品表', route: 'shujuku/update-inventory', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].item_name === '铜钥匙' && args.rows[0].quantity === '1' },
+    { title: '任务与事件表（第 4 轮更新）', editTitle: '编辑任务与事件表', route: 'shujuku/update-quests', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].quest_name === '核查仓库失窃案' && args.rows[0].quest_type === '主线任务' && args.rows[0].current_progress === '刚接手' },
+    { title: '重要角色表（第 4 轮更新）', editTitle: '编辑重要角色表', route: 'shujuku/update-characters', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].name === '林默' && args.rows[0].is_absent === '否' && args.rows[0].key_items === '旧药箱' },
   ]
   const notices = ['全局数据已保存。', '主角信息已保存。', '选项已保存。', '主角技能已保存。', '背包物品已保存。', '任务与事件已保存。', '重要角色已保存。']
   for (let i = 0; i < configs.length; i += 1) {
@@ -323,7 +323,7 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: auto }
       if (route === 'shujuku/summarize') return { ok: true, added: 1, throughTurn: 4 }
-      if (route === 'shujuku/setAuto') { auto = args.enabled === true; return { ok: true, autoSummarize: auto } }
+      if (route === 'shujuku/set-auto') { auto = args.enabled === true; return { ok: true, autoSummarize: auto } }
       if (route === 'shujuku/delete') {
         currentView = { ...currentView, rows: currentView.rows.filter(row => row.code_index !== args.codeIndex) }
         return { ok: true, code_index: args.codeIndex }
@@ -366,7 +366,7 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   assert.ok(checkbox, '应有每轮自动整理复选框')
   await checkbox.props.onChange()
   await settle()
-  assert.ok(calls.some(call => call.route === 'shujuku/setAuto' && call.args.gameId === 'g1' && call.args.enabled === true))
+  assert.ok(calls.some(call => call.route === 'shujuku/set-auto' && call.args.gameId === 'g1' && call.args.enabled === true))
   let text = textOf(tree)
   assert.ok(text.includes('每轮自动整理：已开启'))
   assert.ok(text.includes('已开启自动整理'))
@@ -438,7 +438,7 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/summarize') throw new Error('模型调用失败：模拟超时')
-      if (route === 'shujuku/updateGlobal') throw new Error('地点不能为空。')
+      if (route === 'shujuku/update-global') throw new Error('地点不能为空。')
       if (route === 'shujuku/delete') throw new Error('删除失败：模拟错误')
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -487,7 +487,7 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
   assert.ok(text.includes('茶馆会面'))
   assert.ok(elementsOf(tree).some(el => el.type === 'button' && textOf(el) === '确认删除' && !el.props.disabled))
   assert.ok(calls.includes('shujuku/summarize'))
-  assert.ok(calls.includes('shujuku/updateGlobal'))
+  assert.ok(calls.includes('shujuku/update-global'))
   assert.ok(calls.includes('shujuku/delete'))
 })
 
@@ -554,7 +554,7 @@ test('client.js Panel：从剪贴板导入表格需确认，取消不调用，�
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
-      if (route === 'shujuku/restoreTables') return { ok: true, restored: 7 }
+      if (route === 'shujuku/restore-tables') return { ok: true, restored: 7 }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
@@ -589,13 +589,13 @@ test('client.js Panel：从剪贴板导入表格需确认，取消不调用，�
     await buttonByLabel(tree, '导入表格').props.onClick()
     tree = harness.render(render)
     assert.ok(textOf(tree).includes('已取消导入。'))
-    assert.equal(calls.filter(call => call.route === 'shujuku/restoreTables').length, 0)
+    assert.equal(calls.filter(call => call.route === 'shujuku/restore-tables').length, 0)
 
     // 确认导入：提交完整导出对象与 gameId，提示恢复张数
     confirmAnswer = true
     await buttonByLabel(tree, '导入表格').props.onClick()
     await settle()
-    let restores = calls.filter(call => call.route === 'shujuku/restoreTables')
+    let restores = calls.filter(call => call.route === 'shujuku/restore-tables')
     assert.equal(restores.length, 1)
     assert.equal(restores[0].args.gameId, 'g1')
     assert.equal(restores[0].args.exported.schema, 'shujuku-data-export')
@@ -606,7 +606,7 @@ test('client.js Panel：从剪贴板导入表格需确认，取消不调用，�
     clipboardText = JSON.stringify({ ...exported, gameId: 'other-game' })
     await buttonByLabel(tree, '导入表格').props.onClick()
     await settle()
-    restores = calls.filter(call => call.route === 'shujuku/restoreTables')
+    restores = calls.filter(call => call.route === 'shujuku/restore-tables')
     assert.equal(restores.length, 1)
     assert.ok(textOf(tree).includes('导出数据属于其它对局，不能导入当前对局。'))
   } finally {
@@ -626,7 +626,7 @@ test('client.js Panel：导入表格的剪贴板不可用、JSON 无效、格式
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
-      if (route === 'shujuku/restoreTables') return { ok: true, restored: 7 }
+      if (route === 'shujuku/restore-tables') return { ok: true, restored: 7 }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
@@ -657,7 +657,7 @@ test('client.js Panel：导入表格的剪贴板不可用、JSON 无效、格式
       }
       const text = textOf(tree)
       assert.ok(text.includes(expected), `应提示 ${expected}`)
-      assert.equal(calls.filter(call => call.route === 'shujuku/restoreTables').length, 0)
+      assert.equal(calls.filter(call => call.route === 'shujuku/restore-tables').length, 0)
       assert.ok(text.includes('茶馆会面'))
     }
   } finally {

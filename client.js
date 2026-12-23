@@ -389,13 +389,13 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           if (editingGlobal) {
-            await call(ui, 'updateGlobal', { gameId, patch: { ...globalDraft } })
+            await call(ui, 'update-global', { gameId, patch: { ...globalDraft } })
           } else if (editingProtagonist) {
-            await call(ui, 'updateProtagonist', { gameId, patch: { ...protagonistDraft } })
+            await call(ui, 'update-protagonist', { gameId, patch: { ...protagonistDraft } })
           } else if (editingOptions) {
-            await call(ui, 'updateOptions', { gameId, patch: { ...optionsDraft } })
+            await call(ui, 'update-options', { gameId, patch: { ...optionsDraft } })
           } else if (editingSkills) {
-            await call(ui, 'updateSkills', {
+            await call(ui, 'update-skills', {
               gameId,
               rows: skillsDraft.map(row => ({
                 skill_name: row.skill_name ?? '',
@@ -405,7 +405,7 @@ window.__ModuleLoader__.load({
               })),
             })
           } else if (editingInventory) {
-            await call(ui, 'updateInventory', {
+            await call(ui, 'update-inventory', {
               gameId,
               rows: inventoryDraft.map(row => ({
                 item_name: row.item_name ?? '',
@@ -415,7 +415,7 @@ window.__ModuleLoader__.load({
               })),
             })
           } else if (editingQuests) {
-            await call(ui, 'updateQuests', {
+            await call(ui, 'update-quests', {
               gameId,
               rows: questsDraft.map(row => ({
                 quest_name: row.quest_name ?? '',
@@ -429,7 +429,7 @@ window.__ModuleLoader__.load({
               })),
             })
           } else if (editingCharacters) {
-            await call(ui, 'updateCharacters', {
+            await call(ui, 'update-characters', {
               gameId,
               rows: charactersDraft.map(row => ({
                 name: row.name ?? '',
@@ -552,7 +552,7 @@ window.__ModuleLoader__.load({
         setError('')
         setNotice('')
         try {
-          const result = await call(ui, 'setAuto', { gameId, enabled: next })
+          const result = await call(ui, 'set-auto', { gameId, enabled: next })
           if (!mountedRef.current) return
           const enabled = result?.autoSummarize === true
           setAutoSummarize(enabled)
@@ -708,7 +708,7 @@ window.__ModuleLoader__.load({
             setNotice('已取消导入。')
             return
           }
-          const result = await call(ui, 'restoreTables', { gameId, exported })
+          const result = await call(ui, 'restore-tables', { gameId, exported })
           if (!mountedRef.current) return
           setNotice(`已恢复 ${result?.restored ?? 0} 张表（未改纪要）。`)
           await load({ silent: true })
