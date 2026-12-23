@@ -224,7 +224,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateOptions', 'shujuku/updateProtagonist'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateSkills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -1505,4 +1505,65 @@ test('主角技能表：整理时校验并保存完整列表，省略沿用上�
   assert.equal(view.protagonistSkills.turn, 4)
   assert.deepEqual(view.protagonistSkills.rows, [])
   assert.equal(host.records.find(record => record.turn === 2).data.tables.protagonistSkills.rows.length, 2)
+})
+
+test('手动编辑主角技能表：完整替换、保留同轮纪要与其它表、非法拒绝；无数据可新建', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '带技能的整理' })],
+      global_state: globalState(),
+      protagonist_skills: skills(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  const nextRows = [
+    { skill_name: '野外急救', skill_type: '主动', skill_level: '精通', effect_desc: '可在低光环境下快速止血' },
+    { skill_name: '档案检索', skill_type: '被动', skill_level: '', effect_desc: '快速查找旧档案' },
+  ]
+  assert.deepEqual(await callHost(host, 'updateSkills', { gameId: GAME, rows: nextRows }), { ok: true })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.protagonistSkills.turn, 2)
+  assert.deepEqual(view.protagonistSkills.rows, nextRows)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.kind, 'shujuku-data')
+  assert.equal(record.data.tables.chronicle.rows[0].summary, '带技能的整理')
+  assert.equal(record.data.tables.globalState.cur_time, '0407-10-20 09:00')
+  assert.equal(record.data.tables.protagonistSkills.rows.length, 2)
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: [nextRows[0], { ...nextRows[1], skill_name: '野外急救' }] }), /技能名称不能重复/)
+  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: [{ skill_name: '新技能', skill_type: '装备' }] }), /只能是“主动”或“被动”/)
+  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: [{ skill_name: '  ', skill_type: '主动' }] }), /技能名称不能为空/)
+  await assert.rejects(callHost(host, 'updateSkills', { gameId: GAME, rows: null }), /修改内容无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.protagonistSkills.rows, nextRows)
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'skills' && entry.level === 'info' && entry.message === '主角技能已保存'))
+  assert.ok(logs.some(entry => entry.stage === 'skills' && entry.level === 'error' && entry.message === '保存主角技能失败'))
+
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.deepEqual(view.protagonistSkills.rows, nextRows)
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host2, 'updateSkills', { gameId: GAME, rows: [nextRows[0]] }), { ok: true })
+  const view2 = await callHost(host2, 'read', { gameId: GAME })
+  assert.deepEqual(view2.rows, [])
+  assert.equal(view2.coveredThrough, 0)
+  assert.equal(view2.globalState, null)
+  assert.equal(view2.protagonistSkills.turn, 2)
+  assert.deepEqual(view2.protagonistSkills.rows, [nextRows[0]])
+  assert.equal(host2.records[0].data.kind, 'shujuku-data')
+  assert.equal(host2.records[0].data.tables.chronicle, undefined)
+  assert.equal(host2.records[0].data.tables.protagonistSkills.rows.length, 1)
 })

@@ -52,6 +52,8 @@ window.__ModuleLoader__.load({
 .sj-global-label { color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
 .sj-global-value { word-break: break-word; }
 .sj-global-empty { grid-column: 1 / -1; color: var(--sj-muted); font-size: 11px; }
+.sj-skill-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border: 1px solid var(--sj-border); border-radius: 8px; }
+.sj-skill-row .sj-input { flex: 1 1 100px; min-width: 0; }
 .sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
 .sj-list { display: flex; flex-direction: column; gap: 9px; }
 .sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
@@ -114,6 +116,7 @@ window.__ModuleLoader__.load({
       const [globalDraft, setGlobalDraft] = React.useState(null)
       const [protagonistDraft, setProtagonistDraft] = React.useState(null)
       const [optionsDraft, setOptionsDraft] = React.useState(null)
+      const [skillsDraft, setSkillsDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -194,6 +197,7 @@ window.__ModuleLoader__.load({
         setGlobalDraft(null)
         setProtagonistDraft(null)
         setOptionsDraft(null)
+        setSkillsDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -300,6 +304,16 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const startSkillsEdit = () => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__skills__')
+        setSkillsDraft(skills ? skills.rows.map(row => ({ ...row })) : [])
+        setError('')
+        setNotice('')
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
@@ -307,6 +321,7 @@ window.__ModuleLoader__.load({
         setGlobalDraft(null)
         setProtagonistDraft(null)
         setOptionsDraft(null)
+        setSkillsDraft(null)
       }
 
       const saveEdit = async () => {
@@ -314,7 +329,8 @@ window.__ModuleLoader__.load({
         const editingGlobal = editing === '__global__'
         const editingProtagonist = editing === '__protagonist__'
         const editingOptions = editing === '__options__'
-        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : !draft) return
+        const editingSkills = editing === '__skills__'
+        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
@@ -325,6 +341,16 @@ window.__ModuleLoader__.load({
             await call(ui, 'updateProtagonist', { gameId, patch: { ...protagonistDraft } })
           } else if (editingOptions) {
             await call(ui, 'updateOptions', { gameId, patch: { ...optionsDraft } })
+          } else if (editingSkills) {
+            await call(ui, 'updateSkills', {
+              gameId,
+              rows: skillsDraft.map(row => ({
+                skill_name: row.skill_name ?? '',
+                skill_type: row.skill_type ?? '主动',
+                skill_level: row.skill_level ?? '',
+                effect_desc: row.effect_desc ?? '',
+              })),
+            })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
           }
@@ -334,7 +360,8 @@ window.__ModuleLoader__.load({
           setGlobalDraft(null)
           setProtagonistDraft(null)
           setOptionsDraft(null)
-          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : '已保存。')
+          setSkillsDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -646,12 +673,51 @@ window.__ModuleLoader__.load({
           : null,
         view
           ? h('div', { className: 'sj-global' },
-              h('div', { className: 'sj-global-title' }, skills ? `主角技能表（第 ${skills.turn} 轮更新）` : '主角技能表'),
-              skills && skills.rows.length
-                ? h(React.Fragment, null, skills.rows.map((skill, index) => h(React.Fragment, { key: `${skill.skill_name}-${index}` },
-                    h('span', { className: 'sj-global-label' }, skill.skill_type),
-                    h('span', { className: 'sj-global-value' }, `${skill.skill_name}${skill.skill_level ? ` · ${skill.skill_level}` : ''}${skill.effect_desc ? ` — ${skill.effect_desc}` : ''}`))))
-                : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。'))
+              editing === '__skills__' && Array.isArray(skillsDraft)
+                ? h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title' }, '编辑主角技能表'),
+                    skillsDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无技能，点「添加技能」新增。') : null,
+                    skillsDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
+                      h('input', {
+                        className: 'sj-input', placeholder: '技能名称（必填）', value: row.skill_name ?? '', disabled: saving,
+                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, skill_name: event.target.value } : item)),
+                      }),
+                      h('select', {
+                        className: 'sj-input', value: row.skill_type ?? '主动', disabled: saving,
+                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, skill_type: event.target.value } : item)),
+                      }, h('option', { value: '主动' }, '主动'), h('option', { value: '被动' }, '被动')),
+                      h('input', {
+                        className: 'sj-input', placeholder: '等级/阶段', value: row.skill_level ?? '', disabled: saving,
+                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, skill_level: event.target.value } : item)),
+                      }),
+                      h('input', {
+                        className: 'sj-input', placeholder: '效果描述', value: row.effect_desc ?? '', disabled: saving,
+                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, effect_desc: event.target.value } : item)),
+                      }),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                        onClick: () => setSkillsDraft(prev => prev.filter((_, i) => i !== index)),
+                      }, '移除'))),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                        onClick: () => setSkillsDraft(prev => [...prev, { skill_name: '', skill_type: '主动', skill_level: '', effect_desc: '' }]),
+                      }, '添加技能'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, skills ? `主角技能表（第 ${skills.turn} 轮更新）` : '主角技能表'),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startSkillsEdit,
+                      }, skills ? '编辑' : '新建')),
+                    skills && skills.rows.length
+                      ? h(React.Fragment, null, skills.rows.map((skill, index) => h(React.Fragment, { key: `${skill.skill_name}-${index}` },
+                          h('span', { className: 'sj-global-label' }, skill.skill_type),
+                          h('span', { className: 'sj-global-value' }, `${skill.skill_name}${skill.skill_level ? ` · ${skill.skill_level}` : ''}${skill.effect_desc ? ` — ${skill.effect_desc}` : ''}`))))
+                      : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。')))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {

@@ -32,6 +32,7 @@ export function apply(ctx) {
   registerHandle('updateGlobal', async args => service.updateGlobalState(args?.gameId, args?.patch))
   registerHandle('updateProtagonist', async args => service.updateProtagonistState(args?.gameId, args?.patch))
   registerHandle('updateOptions', async args => service.updateOptionsState(args?.gameId, args?.patch))
+  registerHandle('updateSkills', async args => service.updateSkillsState(args?.gameId, args?.rows))
   registerHandle('settings', async args => service.readSettings(args?.gameId))
   registerHandle('setAuto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
   registerHandle('logs', async args => service.readLogs({ limit: args?.limit }))

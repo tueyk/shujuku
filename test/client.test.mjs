@@ -34,6 +34,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('主角技能表'))
   assert.ok(source.includes('尚未生成主角技能'))
   assert.ok(source.includes('skill.effect_desc'))
+  assert.ok(source.includes("call(ui, 'updateSkills'"))
+  assert.ok(source.includes('编辑主角技能表'))
+  assert.ok(source.includes('添加技能'))
 
   const React = {
     createElement() {},
