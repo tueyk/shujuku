@@ -29,6 +29,7 @@ export function apply(ctx) {
   registerHandle('update', async args => service.updateRow(args?.gameId, args?.codeIndex, args?.patch))
   registerHandle('delete', async args => service.deleteRow(args?.gameId, args?.codeIndex))
   registerHandle('reset', async args => service.reset(args?.gameId))
+  registerHandle('reset-database', async args => service.resetDatabase(args?.gameId))
   registerHandle('update-global', async args => service.updateGlobalState(args?.gameId, args?.patch))
   registerHandle('update-protagonist', async args => service.updateProtagonistState(args?.gameId, args?.patch))
   registerHandle('update-options', async args => service.updateOptionsState(args?.gameId, args?.patch))

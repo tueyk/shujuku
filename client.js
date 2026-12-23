@@ -249,6 +249,8 @@ window.__ModuleLoader__.load({
       const timeHistory = Array.isArray(view?.timeHistory) ? view.timeHistory : []
       const globalManaged = globalState?.time_mode === 'managed'
       const hasProgress = rows.length > 0 || coveredThrough > 0
+      const hasDatabase = hasProgress || Boolean(globalState) || Boolean(protagonist) || Boolean(options)
+        || Boolean(skills) || Boolean(inventory) || Boolean(quests) || Boolean(characters) || timeHistory.length > 0
 
       // 自动整理在后台完成后自动拉取最新纪要、表格与时间记录（编辑或确认期间暂停）。
       React.useEffect(() => {
@@ -680,6 +682,14 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const requestResetAll = () => {
+        if (!gameId || summarizing || saving || resetting || editing || deleting || deletingCode || confirmReset || !hasDatabase || busyAfter) return
+        setDeletingCode(null)
+        setConfirmReset('database')
+        setError('')
+        setNotice('')
+      }
+
       const cancelReset = () => {
         if (resetting) return
         setConfirmReset(false)
@@ -687,20 +697,31 @@ window.__ModuleLoader__.load({
 
       const onReset = async () => {
         if (!gameId || resetting) return
+        const resetMode = confirmReset === 'database' ? 'database' : 'chronicle'
         setResetting(true)
         setError('')
         setNotice('')
         try {
-          const result = await call(ui, 'reset', { gameId })
+          const result = await call(ui, resetMode === 'database' ? 'reset-database' : 'reset', { gameId })
           if (!mountedRef.current) return
           setConfirmReset(false)
           setEditing(null)
           setDraft(null)
-          setNotice(result?.cleared > 0
-            ? (Number(result.clearedRows) > 0
-                ? `已完成重置，清空 ${result.clearedRows} 条纪要，可重新整理。`
-                : '已清空本局纪要，可重新整理。')
-            : '当前对局没有需要清空的纪要。')
+          if (resetMode === 'database') {
+            setTimeEditTurn(null)
+            setTimeDraft('')
+            setCalibratingTime(false)
+            setCalibrateDraft('')
+            setNotice(result?.cleared > 0
+              ? `已完成数据库重置，清空 ${Number(result.cleared) || 0} 条记录${Number(result.clearedRows) > 0 ? `、${Number(result.clearedRows)} 条纪要` : ''}，可重新整理。`
+              : '当前对局没有需要重置的数据库数据。')
+          } else {
+            setNotice(result?.cleared > 0
+              ? (Number(result.clearedRows) > 0
+                  ? `已完成重置，清空 ${result.clearedRows} 条纪要，可重新整理。`
+                  : '已清空本局纪要，可重新整理。')
+              : '当前对局没有需要清空的纪要。')
+          }
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -1065,7 +1086,12 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || !hasProgress || busyAfter,
               onClick: requestReset,
-            }, resetting ? '正在重置…' : '重置本局纪要'),
+            }, resetting && confirmReset !== 'database' ? '正在重置…' : '重置本局纪要'),
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger',
+              disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || !hasDatabase || busyAfter,
+              onClick: requestResetAll,
+            }, resetting && confirmReset === 'database' ? '正在重置…' : '重置数据库'),
             h('button', {
               type: 'button', className: 'sj-btn',
               disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
@@ -1446,14 +1472,16 @@ window.__ModuleLoader__.load({
                 : '尚未读取到设置，可点「刷新」重试。'))),
         confirmReset
           ? h('div', { className: 'sj-box sj-confirm' },
-              h('div', null, '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
+              h('div', null, confirmReset === 'database'
+                ? '将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可从第 1 轮重新整理。聊天正文、其它对局、其它分支与每轮自动整理设置不受影响；清空后旧数据不可恢复。'
+                : '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
               h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
                 h('button', {
                   type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
                 }, '取消'),
                 h('button', {
                   type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
-                }, resetting ? '正在重置…' : '确认重置')))
+                }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
           : null,
         loading
           ? h('div', { className: 'sj-empty' }, '读取中…')

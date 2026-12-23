@@ -257,7 +257,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -2673,4 +2673,111 @@ test('校准代码计时：当前时间只改最新轮，基线校准整体平�
 
   const emptyHost = createFakeHost()
   await assert.rejects(callHost(emptyHost, 'calibrate-time', { gameId: GAME, mode: 'current', time: '0407-10-21 19:00' }), /还没有启用代码计时的记录/)
+})
+
+test('重置本局数据库：清空八表与时间/基线记录，保留聊天并可重新整理建立新基线', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const turn = host.state.turn
+    const result = await input.tools[0].execute({
+      rows: [fields(turn, { summary: `旧纪要${turn}` })],
+      global_state: turn === 2
+        ? { current_location: '旧地点', baseline_time: '0407-10-20 15:40', elapsed_time: '20分' }
+        : { current_location: '旧地点二', elapsed_time: '1天' },
+      protagonist: {
+        ...protagonist({ char_name: '旧主角', gender_age: '男·0天' }),
+        gender: '男',
+        age_anchor: { kind: 'birth', time: '0407-10-20 15:45' },
+      },
+      important_characters: [{
+        ...characters()[0],
+        name: '旧角色',
+        gender_age: '女·约2个月',
+        gender: '女',
+        age_anchor: { kind: 'age', time: '0407-10-20 16:00', value: 2, unit: '个月', approximate: true },
+      }],
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(await callHost(host, 'update-options', { gameId: GAME, patch: { option_1: '选项一', option_2: '选项二', option_3: '选项三', option_4: '选项四' } }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-skills', { gameId: GAME, rows: [{ skill_name: '旧技能', skill_type: '主动', skill_level: '', effect_desc: '' }] }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-inventory', { gameId: GAME, rows: [{ item_name: '旧物品', quantity: 1, description: '', category: '' }] }), { ok: true })
+  assert.deepEqual(await callHost(host, 'update-quests', { gameId: GAME, rows: [{ quest_name: '旧任务', quest_type: '主线任务', issuer: '', detail_desc: '', current_progress: '', time_limit: '', reward: '', penalty: '' }] }), { ok: true })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 2)
+  assert.equal(view.timeHistory.length, 2)
+  assert.equal(view.globalState.baseline_time, '0407-10-20 15:40')
+  assert.equal(view.protagonist.char_name, '旧主角')
+  assert.equal(view.options.option_1, '选项一')
+  assert.equal(view.protagonistSkills.rows[0].skill_name, '旧技能')
+  assert.equal(view.inventory.rows[0].item_name, '旧物品')
+  assert.equal(view.quests.rows[0].quest_name, '旧任务')
+  assert.equal(view.importantCharacters.rows[0].name, '旧角色')
+
+  host.state.busy = true
+  await assert.rejects(callHost(host, 'reset-database', { gameId: GAME }), /正在生成或结算/)
+  host.state.busy = false
+  assert.deepEqual(await callHost(host, 'reset-database', { gameId: GAME }), { ok: true, cleared: 2, clearedRows: 2 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual({
+    rows: view.rows,
+    coveredThrough: view.coveredThrough,
+    globalState: view.globalState,
+    protagonist: view.protagonist,
+    options: view.options,
+    protagonistSkills: view.protagonistSkills,
+    inventory: view.inventory,
+    quests: view.quests,
+    importantCharacters: view.importantCharacters,
+    timeHistory: view.timeHistory,
+  }, {
+    rows: [], coveredThrough: 0, globalState: null, protagonist: null, options: null,
+    protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [],
+  })
+  assert.equal(host.state.turn, 3)
+  const resetLogs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(resetLogs.some(entry => entry.stage === 'reset' && entry.level === 'info' && entry.message === '开始重置本局数据库'))
+  assert.ok(resetLogs.some(entry => entry.stage === 'reset' && entry.level === 'info' && entry.message === '已重置本局数据库'))
+  assert.deepEqual(await callHost(host, 'reset-database', { gameId: GAME }), { ok: true, cleared: 0, clearedRows: 0 })
+
+  // 重置后从第 1 轮重新整理，要求首次基线并建立全新的时间与表格数据
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(3, { summary: '全新开始' })],
+      global_state: { current_location: '新地点', baseline_time: '0408-01-01 00:00', elapsed_time: '10分' },
+      protagonist: protagonist({ char_name: '新主角', gender_age: '女·0岁' }),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  const freshPrompt = host.calls.runTask.at(-1).prompt
+  assert.ok(freshPrompt.includes('【第 1 轮】') && freshPrompt.includes('【第 2 轮】') && freshPrompt.includes('【第 3 轮】'))
+  assert.ok(freshPrompt.includes('首次建立时间状态'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => [item.code_index, item.summary]), [['AM0001', '全新开始']])
+  assert.equal(view.coveredThrough, 3)
+  assert.equal(view.globalState.time_mode, 'managed')
+  assert.equal(view.globalState.baseline_time, '0408-01-01 00:00')
+  assert.equal(view.globalState.cur_time, '0408-01-01 00:10')
+  assert.equal(view.globalState.elapsed_time, '10分')
+  assert.deepEqual(view.timeHistory.map(entry => [entry.turn, entry.cur_time]), [[3, '0408-01-01 00:10']])
+  assert.equal(view.protagonist.char_name, '新主角')
+  assert.equal(view.options, null)
+  assert.equal(view.protagonistSkills, null)
+  assert.equal(view.inventory, null)
+  assert.equal(view.quests, null)
+  assert.equal(view.importantCharacters, null)
+
+  // 没有任何纪要、只有手工表格/时间数据的对局也能整体重置
+  const manualHost = createFakeHost()
+  assert.deepEqual(await callHost(manualHost, 'update-protagonist', { gameId: GAME, patch: { char_name: '手工主角' } }), { ok: true })
+  assert.equal((await callHost(manualHost, 'read', { gameId: GAME })).protagonist.char_name, '手工主角')
+  assert.deepEqual(await callHost(manualHost, 'reset-database', { gameId: GAME }), { ok: true, cleared: 1, clearedRows: 0 })
+  assert.equal((await callHost(manualHost, 'read', { gameId: GAME })).protagonist, null)
 })

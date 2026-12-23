@@ -1030,3 +1030,52 @@ test('client.js Panel：自动整理开启后定时刷新后台结果，编辑�
     globalThis.clearTimeout = originalClearTimeout
   }
 })
+
+test('client.js Panel：重置数据库需二次确认，确认调用 reset-database，取消不调用', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/reset-database') return { ok: true, cleared: 3, clearedRows: 1 }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+  const resetButton = buttonByLabel(tree, '重置数据库')
+  assert.equal(resetButton.props.disabled, false)
+  resetButton.props.onClick()
+  tree = harness.render(render)
+  let text = textOf(tree)
+  assert.ok(text.includes('将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
+  assert.ok(text.includes('聊天正文、其它对局、其它分支与每轮自动整理设置不受影响'))
+  await buttonByLabel(tree, '确认重置数据库').props.onClick()
+  await settle()
+  assert.deepEqual(calls.filter(call => call.route === 'shujuku/reset-database').map(call => call.args), [{ gameId: 'g1' }])
+  assert.ok(textOf(tree).includes('已完成数据库重置，清空 3 条记录、1 条纪要，可重新整理。'))
+
+  buttonByLabel(tree, '重置数据库').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(tree).includes('确认重置数据库'))
+  buttonByLabel(tree, '取消').props.onClick()
+  tree = harness.render(render)
+  assert.ok(!textOf(tree).includes('确认重置数据库'))
+  assert.equal(calls.filter(call => call.route === 'shujuku/reset-database').length, 1)
+  harness.unmount()
+})

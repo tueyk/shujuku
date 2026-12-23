@@ -1,6 +1,6 @@
 # shujuku（龙血玄黄·数据库 DSH Tavern 移植）
 
-- 状态：开发中，八张默认表均已落地并支持整理生成与手工新建/编辑；全局时间改由代码托管（含历史经过时间修改与级联重算、时间/基线校准、人物年龄锚点面板编辑与计算、自动整理完成后面板自动刷新），旧版时间记录仍兼容；世界书导出、召回、续写、推演等未纳入，不能当作完整移植。
+- 状态：开发中，八张默认表均已落地并支持整理生成与手工新建/编辑；全局时间改由代码托管（含历史经过时间修改与级联重算、时间/基线校准、人物年龄锚点面板编辑与计算、自动整理完成后面板自动刷新），支持一键重置本局数据库（清空全部表格、时间记录与基线后重新整理）；旧版时间记录仍兼容；世界书导出、召回、续写、推演等未纳入，不能当作完整移植。
 - 目标：把龙血玄黄·数据库尽量完整地移植为 DSH Tavern 的独立插件。
 
 ## 时间与年龄（代码托管）
@@ -14,6 +14,7 @@
 - 年龄：主角与重要角色行新增可选 `gender`（纯性别词）与 `age_anchor`：`{kind:'birth', time}` 按公历式当前时间精确计算岁/个月/天；`{kind:'age', time, value, unit:'岁'|'个月'|'天', approximate}` 从锚点时刻起按经过整天数累加（月按 30 天、岁按 365 天，`approximate` 默认 true 显示带“约”）。`gender_age` 仍保留：有锚点时展示值由代码按当前可见最新代码时间计算并覆盖年龄部分（`性别·年龄`）；模型可省略已有锚点，由插件按主角/同名角色沿用上一轮锚点；手工编辑其它字段也保留锚点。手动修改 `gender_age` 文本会清除该角色/主角的锚点（面板同时提交 `age_anchor:null`），随后按手动文本显示，不再被代码覆盖。无“岁/月/天”锚点或只有“青年”等描述时不计算；种族成熟度不推算。
 - 历史经过时间：`read` 返回当前剧情线可见的 `timeHistory`（按轮排序的 managed 快照）。面板全局数据卡片的「时间记录」逐轮显示经过时间与当前时间，点「修改时间」可改任意历史轮的 `elapsed_time`（`shujuku/update-elapsed`，参数 `entryTurn`、`elapsed_time`）；服务从目标轮起按新经过时间重算它及当前可见剧情线中其后所有 managed 快照的 `prev_scene_time`/`cur_time`（保留每轮纪要与其它表，不动其它版本/分支/隐藏分支，逐轮整批校验 64 KB 后顺序保存，非跨轮事务）。重置纪要保留时间记录。
 - 最新一轮手工编辑（`shujuku/update-global`）在 managed 下只允许 `current_location` 与 `elapsed_time`，直接改 `cur_time`/`prev_scene_time`/`baseline_time` 会被拒绝；修改会重算该最新快照的当前时间并自动影响展示年龄。
+- 重置数据库：顶部新增「重置数据库」（`shujuku/reset-database`，参数 `gameId`），用于测试时间基线或整套表格时从干净状态重新开始。点击后进入二次确认（「确认重置数据库」/「取消」），确认后把当前可见剧情线所有含本插件数据的按轮记录覆盖为仅含清空纪要标记的记录，因此当前线的纪要、整理进度、全局状态（含代码计时基线与全部时间记录）、主角、选项、技能、背包、任务与重要角色全部清空；无纪要有手工表格或仅有时间记录的对局同样可清。聊天正文、其它对局、其它版本/分支与按局保存的「每轮自动整理」设置保留；整理中、生成/结算中拒绝，非法或失败记 `reset` 日志。重置后当前线 `turn` 不变，可重新整理全部可见剧情并重新提交首次基线；旧清空标记不占进度，不推进或复用旧编号。该操作不是跨记录事务，逐条按宿主写入顺序覆盖。
 - 校准时间：已有代码计时记录时，全局数据卡片显示「校准时间」，弹出确认后调用 `shujuku/calibrate-time`（参数 `gameId`、`mode`、`time`，时间格式 `YYYY-MM-DD HH:MM`）。`mode: 'current'` 只校准当前可视最新一轮：保持该轮 `elapsed_time` 不变，回推该轮 `prev_scene_time = 校准时间 - elapsed_time`、`cur_time = 校准时间`，更早记录与基线不变，下一轮从校准后的当前时间继续；回推开始时间早于基线时拒绝并提示改用基线校准。`mode: 'baseline'` 把当前可见剧情线所有 managed 快照的 `baseline_time`、非空 `prev_scene_time`、`cur_time` 整体平移相同差值，保持各轮 `elapsed_time` 与既有时间间隔不变；基线不一致/无 managed 记录/非法时间拒绝且不写入。校准只作用于当前剧情线可见 managed 快照，各轮其它表与纪要保留；年龄锚点是绝对故事时刻，基线校准不移动锚点，因此展示年龄可能随校准后的当前时间变化。首次建立基线仍由首次整理提交（尚无“整理前手动设基线”入口）。
 - 年龄锚点面板编辑：编辑主角/重要角色时，每条记录有「年龄锚点方式」：手动填写年龄、按出生时刻自动、按基线年龄自动。选择自动后可填纯性别、出生时刻或年龄对应时刻/该时刻年龄/单位（岁、个月、天）/是否约数；有锚点时 `gender_age` 输入框禁用并显示自动值。选回“手动填写年龄”会提交 `age_anchor: null` 清除锚点，解除禁用后可手填 `gender_age`，不再被代码覆盖。服务侧仍负责校验锚点、按当前代码时间计算展示年龄，以及手工改其它字段时保留锚点。
 - 自动刷新：开启「每轮自动整理」且设置加载成功后面板每 5 秒静默读取一次当前视图；后台自动整理完成后的纪要、八张表、时间记录和状态会自动显示，无需手动点「刷新」。正在编辑、保存、重置、删除、修改/校准时间或确认期间暂停轮询，结束后恢复；读取失败沿用错误提示与日志，手动刷新仍可用。
@@ -59,7 +60,7 @@ node --test test/*.test.mjs
 
 目录：
 
-- `index.mjs`：宿主侧入口，注册 `read` / `summarize` / `update` / `delete` / `reset` / `settings` / `set-auto` / `logs` 与各表的 `update-global` / `update-protagonist` / `update-options` / `update-skills` / `update-inventory` / `update-quests` / `update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 处理函数，以及 `turnSection`、回合结束自动整理监听。宿主 `tavern.handle` 的名称只允许小写字母、数字和 `. _ : / -`（不能含大写字母），因此这些自定义路由都使用小写连字符形式，前缀均为 `shujuku/`。
+- `index.mjs`：宿主侧入口，注册 `read` / `summarize` / `update` / `delete` / `reset` / `reset-database` / `settings` / `set-auto` / `logs` 与各表的 `update-global` / `update-protagonist` / `update-options` / `update-skills` / `update-inventory` / `update-quests` / `update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 处理函数，以及 `turnSection`、回合结束自动整理监听。宿主 `tavern.handle` 的名称只允许小写字母、数字和 `. _ : / -`（不能含大写字母），因此这些自定义路由都使用小写连字符形式，前缀均为 `shujuku/`。
 - `client.js`：浏览器侧 React 面板（`window.__ModuleLoader__.load`，不依赖 npm 安装）。
 - `lib/chronicle.mjs`：纪要表字段校验、编码索引、按轮增量、注入文本与整理提示词。
 - `lib/global-state.mjs`：全局数据表字段校验与当前剧情线最新状态选择。
