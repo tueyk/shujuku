@@ -137,7 +137,7 @@ async function callHost(host, route, args) {
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/read', 'shujuku/summarize', 'shujuku/update'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/logs', 'shujuku/read', 'shujuku/summarize', 'shujuku/update'])
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false })
@@ -218,6 +218,9 @@ test('模型提交非法纪要：返回校验错误、不写入已有纪要；�
   assert.match(outcomes[0].error, /240–480/)
   assert.equal(host.records.length, 0)
   assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows, [])
+  const failedLogs = await callHost(host, 'logs', { limit: 100 })
+  assert.ok(failedLogs.entries.some(entry => entry.stage === 'tool' && entry.level === 'warn' && /未通过校验/.test(entry.message)))
+  assert.ok(failedLogs.entries.some(entry => entry.stage === 'summarize' && entry.level === 'error' && entry.message === '整理失败'))
 
   const host2 = createFakeHost()
   host2.addTurn('第二轮正文。', 'v1', '继续')
@@ -363,4 +366,38 @@ test('宿主缺少按轮分页能力时给出明确错误，注入返回空串',
   host.addTurn('第二轮正文。')
   await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /未开放按轮分页数据接口/)
   assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+})
+
+test('调试日志：记录整理、模型、工具、保存、注入与编辑失败', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：推门进茶馆。', 'v1', '推门进去')
+  host.setRunTask(submitRows([fields(2, { summary: '日志测试概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await host.turnSectionDef.text({ gameId: GAME, turn: 3 })
+
+  let result = await callHost(host, 'logs', { limit: 100 })
+  assert.ok(Array.isArray(result.entries))
+  const entries = result.entries
+  assert.ok(entries.length >= 5)
+  for (const stage of ['summarize', 'model', 'tool', 'save', 'inject']) {
+    assert.ok(entries.some(entry => entry.stage === stage), `应记录 ${stage} 阶段日志`)
+  }
+  const save = entries.find(entry => entry.stage === 'save')
+  assert.equal(save.level, 'info')
+  assert.ok(save.detail.includes('AM0001'))
+  assert.ok(entries.every(entry => Number.isInteger(entry.seq) && typeof entry.at === 'string'))
+
+  await assert.rejects(callHost(host, 'update', {
+    gameId: GAME, codeIndex: 'AM0001', patch: { summary: '超'.repeat(31) },
+  }), /概览/)
+  result = await callHost(host, 'logs', { limit: 100 })
+  const last = result.entries.at(-1)
+  assert.equal(last.level, 'error')
+  assert.equal(last.stage, 'edit')
+  assert.equal(last.message, '编辑纪要失败')
+  assert.ok(last.detail.includes('概览'))
+
+  const limited = await callHost(host, 'logs', { limit: 2 })
+  assert.equal(limited.entries.length, 2)
+  assert.deepEqual(limited.entries.map(entry => entry.seq), result.entries.slice(-2).map(entry => entry.seq))
 })

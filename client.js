@@ -57,10 +57,28 @@ window.__ModuleLoader__.load({
   font: inherit; font-size: 12px; line-height: 1.5;
 }
 .sj-textarea { min-height: 90px; resize: vertical; white-space: pre-wrap; }
+.sj-logs { margin-top: 2px; border-top: 1px solid var(--sj-border); padding-top: 8px; }
+.sj-logs-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.sj-linkbtn { appearance: none; border: 0; background: transparent; color: var(--sj-muted); font: inherit; font-size: 12px; cursor: pointer; padding: 2px 0; text-align: left; }
+.sj-linkbtn:hover { color: var(--sj-ink); }
+.sj-log-list { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-height: 260px; overflow-y: auto; }
+.sj-log-item { padding: 4px 6px; border-radius: 6px; background: var(--sj-surface); border: 1px solid var(--sj-border); font-size: 11px; }
+.sj-log-summary { cursor: pointer; white-space: pre-wrap; word-break: break-word; }
+.sj-log-error .sj-log-summary { color: var(--sj-error); }
+.sj-log-warn .sj-log-summary { color: #b7791f; }
+.sj-log-detail { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.45; max-height: 160px; overflow: auto; }
 `
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
     const messageOf = error => String(error?.message || error || '操作失败')
+    const formatLogTime = entry => {
+      const date = new Date(entry?.at)
+      return Number.isNaN(date.getTime()) ? String(entry?.at || '') : date.toLocaleTimeString('zh-CN', { hour12: false })
+    }
+    const formatLogEntry = entry => {
+      const head = `[${formatLogTime(entry)}] [${entry?.level || 'info'}] ${entry?.stage || ''}: ${entry?.message || ''}`
+      return entry?.detail ? `${head}\n${entry.detail}` : head
+    }
 
     function makeDraft(row) {
       return {
@@ -81,11 +99,26 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = React.useState(null)
       const [draft, setDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
+      const [logs, setLogs] = React.useState([])
+      const [logsOpen, setLogsOpen] = React.useState(false)
+      const [logsBusy, setLogsBusy] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
         return () => { mountedRef.current = false }
       }, [])
+
+      const loadLogs = React.useCallback(async () => {
+        setLogsBusy(true)
+        try {
+          const result = await call(ui, 'logs', { limit: 100 })
+          if (mountedRef.current) setLogs(Array.isArray(result?.entries) ? result.entries : [])
+        } catch {
+          // 日志读取失败不打断面板主流程
+        } finally {
+          if (mountedRef.current) setLogsBusy(false)
+        }
+      }, [ui])
 
       const load = React.useCallback(async (options = {}) => {
         const silent = options.silent === true
@@ -103,11 +136,15 @@ window.__ModuleLoader__.load({
           setView(next)
           setError('')
         } catch (err) {
-          if (mountedRef.current) setError(messageOf(err))
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          loadLogs()
         } finally {
           if (mountedRef.current) setLoading(false)
         }
-      }, [ui, gameId])
+      }, [ui, gameId, loadLogs])
 
       React.useEffect(() => {
         setEditing(null)
@@ -115,6 +152,8 @@ window.__ModuleLoader__.load({
         setNotice('')
         setError('')
         setView(null)
+        setLogs([])
+        setLogsOpen(false)
         load()
       }, [gameId, load])
 
@@ -132,8 +171,13 @@ window.__ModuleLoader__.load({
           if (!mountedRef.current) return
           setNotice(result?.added > 0 ? `已新增 ${result.added} 条纪要。` : (result?.message || '没有新的剧情需要整理。'))
           await load({ silent: true })
+          loadLogs()
         } catch (err) {
-          if (mountedRef.current) setError(messageOf(err))
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
         } finally {
           if (mountedRef.current) setSummarizing(false)
         }
@@ -164,10 +208,36 @@ window.__ModuleLoader__.load({
           setDraft(null)
           setNotice('已保存。')
           await load({ silent: true })
+          loadLogs()
         } catch (err) {
-          if (mountedRef.current) setError(messageOf(err))
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
         } finally {
           if (mountedRef.current) setSaving(false)
+        }
+      }
+
+      const toggleLogs = () => {
+        const next = !logsOpen
+        setLogsOpen(next)
+        if (next) loadLogs()
+      }
+
+      const copyLogs = async () => {
+        if (!logs.length) return
+        const text = logs.map(formatLogEntry).join('\n')
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text)
+            setNotice('调试日志已复制。')
+          } else {
+            throw new Error('剪贴板不可用')
+          }
+        } catch {
+          setNotice('复制失败，请在日志区域手动选择文本。')
         }
       }
 
@@ -234,7 +304,36 @@ window.__ModuleLoader__.load({
                             disabled: summarizing || saving || !!editing,
                             onClick: () => startEdit(row),
                           }, '编辑'))))
-              })))
+              })),
+        h('div', { className: 'sj-logs' },
+          h('div', { className: 'sj-logs-head' },
+            h('button', {
+              type: 'button', className: 'sj-linkbtn', 'aria-expanded': logsOpen ? 'true' : 'false',
+              onClick: toggleLogs,
+            }, `${logsOpen ? '收起' : '展开'}调试日志（${logs.length}）`),
+            logsOpen
+              ? h('div', { className: 'sj-actions' },
+                  h('button', {
+                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: logsBusy,
+                    onClick: loadLogs,
+                  }, logsBusy ? '刷新中…' : '刷新'),
+                  h('button', {
+                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: !logs.length,
+                    onClick: copyLogs,
+                  }, '复制日志'))
+              : null),
+          logsOpen
+            ? h('div', { className: 'sj-log-list' },
+                logs.length === 0
+                  ? h('div', { className: 'sj-empty' }, '暂无日志。')
+                  : logs.slice().reverse().map(entry => h('details', {
+                      className: `sj-log-item sj-log-${entry.level || 'info'}`,
+                      key: entry.seq,
+                    },
+                      h('summary', { className: 'sj-log-summary' },
+                        `[${formatLogTime(entry)}] [${entry.level || 'info'}] ${entry.stage || ''}: ${entry.message || ''}`),
+                      entry.detail ? h('pre', { className: 'sj-log-detail' }, entry.detail) : null)))
+            : null))
     }
 
     return {
@@ -254,7 +353,7 @@ window.__ModuleLoader__.load({
           try { console.warn('[shujuku] 注册面板失败:', error?.message || error) } catch { /* ignore */ }
         }
       },
-      __test: { PANEL_ID, Panel, makeDraft },
+      __test: { PANEL_ID, Panel, makeDraft, formatLogEntry },
     }
   },
 })

@@ -27,6 +27,12 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.deepEqual(plugin.inject, ['tavernUi'])
   assert.equal(typeof plugin.apply, 'function')
   assert.equal(typeof plugin.__test.makeDraft, 'function')
+  assert.equal(typeof plugin.__test.formatLogEntry, 'function')
+  const formatted = plugin.__test.formatLogEntry({
+    at: '2026-12-23T02:00:00.000Z', level: 'warn', stage: 'tool', message: '未通过校验', detail: 'error=太短',
+  })
+  assert.ok(formatted.includes('[warn] tool: 未通过校验'))
+  assert.ok(formatted.endsWith('\nerror=太短'))
   assert.deepEqual(plugin.__test.makeDraft({
     code_index: 'AM0001', time_span: '2026-03-15 09:00 ~ 2026-03-15 09:30',
     location: '茶馆', summary: '概要', chronicle_text: '正文',
