@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
 }
 .sj-panel * { box-sizing: border-box; }
 .sj-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sj-head-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .sj-title { font-size: 15px; font-weight: 600; }
 .sj-meta { margin-top: 2px; font-size: 12px; color: var(--sj-muted); }
 .sj-btn {
@@ -39,6 +40,9 @@ window.__ModuleLoader__.load({
 .sj-box { padding: 7px 9px; border-radius: 8px; border: 1px solid var(--sj-border); background: var(--sj-surface); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .sj-error { color: var(--sj-error); border-color: color-mix(in srgb, var(--sj-error) 40%, var(--sj-border)); }
 .sj-notice { color: var(--sj-ok); }
+.sj-confirm { border-color: color-mix(in srgb, var(--sj-error) 36%, var(--sj-border)); }
+.sj-btn-danger { color: var(--sj-error); background: color-mix(in srgb, var(--sj-error) 8%, var(--sj-surface)); border-color: color-mix(in srgb, var(--sj-error) 42%, var(--sj-border)); }
+.sj-btn-danger:hover:not(:disabled) { border-color: var(--sj-error); }
 .sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
 .sj-list { display: flex; flex-direction: column; gap: 9px; }
 .sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
@@ -102,6 +106,8 @@ window.__ModuleLoader__.load({
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
       const [logsBusy, setLogsBusy] = React.useState(false)
+      const [resetting, setResetting] = React.useState(false)
+      const [confirmReset, setConfirmReset] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -154,6 +160,7 @@ window.__ModuleLoader__.load({
         setView(null)
         setLogs([])
         setLogsOpen(false)
+        setConfirmReset(false)
         load()
       }, [gameId, load])
 
@@ -162,7 +169,8 @@ window.__ModuleLoader__.load({
       const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
 
       const onSummarize = async () => {
-        if (!gameId || summarizing) return
+        if (!gameId || summarizing || resetting || confirmReset) return
+        setConfirmReset(false)
         setSummarizing(true)
         setError('')
         setNotice('')
@@ -184,6 +192,7 @@ window.__ModuleLoader__.load({
       }
 
       const startEdit = row => {
+        setConfirmReset(false)
         setEditing(row.code_index)
         setDraft(makeDraft(row))
         setError('')
@@ -217,6 +226,45 @@ window.__ModuleLoader__.load({
           await loadLogs()
         } finally {
           if (mountedRef.current) setSaving(false)
+        }
+      }
+
+      const requestReset = () => {
+        if (!gameId || summarizing || saving || resetting || editing || rows.length === 0 || busyAfter) return
+        setConfirmReset(true)
+        setError('')
+        setNotice('')
+      }
+
+      const cancelReset = () => {
+        if (resetting) return
+        setConfirmReset(false)
+      }
+
+      const onReset = async () => {
+        if (!gameId || resetting) return
+        setResetting(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'reset', { gameId })
+          if (!mountedRef.current) return
+          setConfirmReset(false)
+          setEditing(null)
+          setDraft(null)
+          setNotice(result?.cleared > 0
+            ? `已清空 ${Number(result.clearedRows) || Number(result.cleared) || 0} 条纪要，可重新整理。`
+            : '当前对局没有需要清空的纪要。')
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setResetting(false)
         }
       }
 
@@ -266,12 +314,30 @@ window.__ModuleLoader__.load({
           h('div', null,
             h('div', { className: 'sj-title' }, '纪要表'),
             h('div', { className: 'sj-meta' }, statusText)),
-          h('button', {
-            type: 'button', className: 'sj-btn', disabled: !gameId || summarizing || saving || !!editing,
-            onClick: onSummarize,
-          }, summarizing ? '正在整理…' : '整理纪要')),
+          h('div', { className: 'sj-head-actions' },
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+              disabled: !gameId || summarizing || saving || resetting || !!editing || confirmReset || rows.length === 0 || busyAfter,
+              onClick: requestReset,
+            }, resetting ? '正在重置…' : '重置本局纪要'),
+            h('button', {
+              type: 'button', className: 'sj-btn',
+              disabled: !gameId || summarizing || saving || resetting || !!editing || confirmReset || busyAfter,
+              onClick: onSummarize,
+            }, summarizing ? '正在整理…' : '整理纪要'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
+        confirmReset
+          ? h('div', { className: 'sj-box sj-confirm' },
+              h('div', null, '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
+              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
+                }, '取消'),
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
+                }, resetting ? '正在重置…' : '确认重置')))
+          : null,
         loading
           ? h('div', { className: 'sj-empty' }, '读取中…')
           : rows.length === 0
@@ -301,7 +367,7 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'sj-actions' },
                           h('button', {
                             type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-                            disabled: summarizing || saving || !!editing,
+                            disabled: summarizing || saving || resetting || confirmReset || !!editing,
                             onClick: () => startEdit(row),
                           }, '编辑'))))
               })),

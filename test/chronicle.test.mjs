@@ -8,6 +8,7 @@ import {
   buildDeltaRecord,
   buildSummaryPrompt,
   charCount,
+  createClearedRecord,
   nextCodeIndex,
   normalizeNewRows,
   reconstructChronicle,
@@ -86,6 +87,26 @@ test('按轮增量记录还原为当前剧情线的纪要表', () => {
   assert.throws(() => reconstructChronicle([r1, record(3, 'v1', [row('AM0001')])]), /编码索引重复/)
   assert.throws(() => reconstructChronicle([r1, r1]), /多条纪要记录/)
   assert.throws(() => reconstructChronicle([{ ...r1, data: { version: 1, kind: 'chronicle-delta', throughTurn: 2, rows: [] } }]), /没有内容/)
+})
+
+test('清空记录：只允许 throughTurn 为 0 且没有行，还原时忽略其内容与进度', () => {
+  const cleared = createClearedRecord()
+  assert.deepEqual(cleared, { version: 1, kind: 'chronicle-delta', throughTurn: 0, rows: [] })
+  assert.deepEqual(validateDeltaData(cleared), cleared)
+  assert.deepEqual(reconstructChronicle([{ turn: 2, textVersion: 'v1', data: cleared }]), {
+    records: [{ turn: 2, textVersion: 'v1', data: cleared }],
+    rows: [],
+    coveredThrough: 0,
+  })
+  const next = row('AM0001')
+  const restored = reconstructChronicle([
+    { turn: 2, textVersion: 'v1', data: cleared },
+    record(4, 'v1', [next]),
+  ])
+  assert.deepEqual(restored.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(restored.coveredThrough, 4)
+  assert.throws(() => validateDeltaData({ ...cleared, rows: [next] }), /已清空的纪要记录不能包含内容/)
+  assert.throws(() => validateDeltaData({ ...cleared, throughTurn: 1 }), /没有内容/)
 })
 
 test('编辑某条纪要只改所在按轮记录', () => {

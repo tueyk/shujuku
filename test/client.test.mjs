@@ -10,6 +10,8 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(loaded)
   assert.equal(loaded.id, 'shujuku')
   assert.equal(typeof loaded.factory, 'function')
+  assert.ok(source.includes('重置本局纪要'))
+  assert.ok(source.includes("call(ui, 'reset', { gameId })"))
 
   const React = {
     createElement() {},

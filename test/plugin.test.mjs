@@ -137,7 +137,7 @@ async function callHost(host, route, args) {
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/logs', 'shujuku/read', 'shujuku/summarize', 'shujuku/update'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/summarize', 'shujuku/update'])
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false })
@@ -365,7 +365,122 @@ test('宿主缺少按轮分页能力时给出明确错误，注入返回空串',
   await assert.rejects(callHost(host, 'read', { gameId: GAME }), /未开放按轮分页数据接口/)
   host.addTurn('第二轮正文。')
   await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /未开放按轮分页数据接口/)
+  await assert.rejects(callHost(host, 'reset', { gameId: GAME }), /未开放按轮分页数据接口/)
   assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+})
+
+test('重置本局纪要：清空当前剧情线纪要和进度，随后可从第 1 轮重新整理', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：推门进茶馆。', 'v1', '推门进去')
+  host.setRunTask(submitRows([fields(2, { summary: '重置前的纪要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows.map(item => item.summary), ['重置前的纪要'])
+  assert.equal(host.calls.saveTurnData.length, 1)
+
+  const reset = await callHost(host, 'reset', { gameId: GAME })
+  assert.deepEqual(reset, { ok: true, cleared: 1, clearedRows: 1 })
+  const clearedData = host.records[0].data
+  assert.deepEqual(clearedData, { version: 1, kind: 'chronicle-delta', throughTurn: 0, rows: [] })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.turn, 2)
+  assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 3 }), '')
+  assert.equal(host.calls.listTurnData.at(-1).turn, 2) // 重置不清聊天正文
+  assert.ok(host.calls.runTask.length === 1)
+
+  const runInputs = []
+  host.setRunTask(async input => {
+    runInputs.push(input)
+    const result = await input.tools[0].execute({ rows: [fields(1, { summary: '重置后重新整理的纪要' })] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  const again = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(again, { ok: true, added: 1, throughTurn: 2 })
+  assert.ok(runInputs[0].prompt.includes('本次新增剧情（第 1 至第 2 轮）'))
+  assert.ok(runInputs[0].prompt.includes('现有纪要为空'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['重置后重新整理的纪要'])
+  assert.equal(view.coveredThrough, 2)
+  assert.equal(host.records.length, 1)
+  assert.equal(host.records[0].data.throughTurn, 2)
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'reset' && entry.message === '已清空本局纪要'))
+  assert.ok(logs.some(entry => entry.stage === 'summarize' && entry.message === '开始整理纪要' && entry.detail.includes('"fromTurn":1')))
+
+  const emptyHost = createFakeHost()
+  emptyHost.addTurn('第二轮正文。')
+  const none = await callHost(emptyHost, 'reset', { gameId: GAME })
+  assert.deepEqual(none, { ok: true, cleared: 0, clearedRows: 0 })
+})
+
+test('重置多轮纪要：清空全部按轮记录中的纪要并忽略旧清空标记', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '第一条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4, { summary: '第二条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.equal(host.records.length, 2)
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+
+  const reset = await callHost(host, 'reset', { gameId: GAME })
+  assert.deepEqual(reset, { ok: true, cleared: 2, clearedRows: 2 })
+  assert.ok(host.records.every(record => record.data.throughTurn === 0 && record.data.rows.length === 0))
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+
+  const runInputs = []
+  host.setRunTask(async input => {
+    runInputs.push(input)
+    const result = await input.tools[0].execute({ rows: [fields(1, { summary: '重新整理后的纪要' })] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  const again = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(again, { ok: true, added: 1, throughTurn: 4 })
+  assert.ok(runInputs[0].prompt.includes('本次新增剧情（第 1 至第 4 轮）'))
+  assert.equal(host.records.length, 2)
+  assert.equal(host.records[0].data.throughTurn, 0)
+  assert.equal(host.records[1].turn, 4)
+  assert.deepEqual(host.records[1].data.rows.map(item => item.code_index), ['AM0001'])
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.summary), ['重新整理后的纪要'])
+  assert.equal(view.coveredThrough, 4)
+})
+
+test('重置与其他纪要操作互斥：整理中、对局忙碌时拒绝', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.state.busy = true
+  await assert.rejects(callHost(host, 'reset', { gameId: GAME }), /正在生成或结算/)
+  host.state.busy = false
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  let releaseEntered
+  let releaseGate
+  const entered = new Promise(resolve => { releaseEntered = resolve })
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  host2.setRunTask(async input => {
+    releaseEntered()
+    await gate
+    const result = await input.tools[0].execute({ rows: [fields(2)] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  const first = callHost(host2, 'summarize', { gameId: GAME })
+  await entered
+  await assert.rejects(callHost(host2, 'reset', { gameId: GAME }), /正在处理纪要/)
+  releaseGate()
+  assert.equal((await first).ok, true)
 })
 
 test('调试日志：记录整理、模型、工具、保存、注入与编辑失败', async () => {
