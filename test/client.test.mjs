@@ -1,0 +1,53 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+
+test('client.js 注册纪要约面板，入口导出与宿主约束一致', async () => {
+  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+  let loaded = null
+  const fakeWindow = { __ModuleLoader__: { load(spec) { loaded = spec } } }
+  new Function('window', source)(fakeWindow)
+  assert.ok(loaded)
+  assert.equal(loaded.id, 'shujuku')
+  assert.equal(typeof loaded.factory, 'function')
+
+  const React = {
+    createElement() {},
+    Fragment: Symbol('Fragment'),
+    useState() {},
+    useEffect() {},
+    useCallback() {},
+    useRef() {},
+  }
+  const plugin = loaded.factory(name => {
+    assert.equal(name, 'react')
+    return React
+  })
+  assert.equal(plugin.name, 'shujuku')
+  assert.deepEqual(plugin.inject, ['tavernUi'])
+  assert.equal(typeof plugin.apply, 'function')
+  assert.equal(typeof plugin.__test.makeDraft, 'function')
+  assert.deepEqual(plugin.__test.makeDraft({
+    code_index: 'AM0001', time_span: '2026-03-15 09:00 ~ 2026-03-15 09:30',
+    location: '茶馆', summary: '概要', chronicle_text: '正文',
+  }), { time_span: '2026-03-15 09:00 ~ 2026-03-15 09:30', location: '茶馆', summary: '概要', chronicle_text: '正文' })
+
+  let panel = null
+  plugin.apply({
+    tavernUi: {
+      apiVersion: 2,
+      registerPanel(def) { panel = def },
+    },
+  })
+  assert.ok(panel)
+  assert.equal(panel.id, 'chronicle')
+  assert.equal(panel.title, '数据库')
+  assert.equal(typeof panel.render, 'function')
+
+  // 宿主 API 版本不足时安全退出，不注册面板
+  let registered = false
+  assert.doesNotThrow(() => plugin.apply({
+    tavernUi: { apiVersion: 1, registerPanel() { registered = true } },
+  }))
+  assert.equal(registered, false)
+})

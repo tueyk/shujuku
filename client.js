@@ -1,0 +1,260 @@
+// shujuku 浏览器侧面板（首版）：只展示与编辑纪要表，并提供「整理纪要」按钮。
+// 数据读写全部经宿主插件接口（tavernUi.callHost），不直接访问宿主页面或数据文件。
+window.__ModuleLoader__.load({
+  id: 'shujuku',
+  factory: (require) => {
+    const React = require('react')
+    const h = React.createElement
+    const PLUGIN = 'shujuku'
+    const PANEL_ID = 'chronicle'
+
+    const CSS = `
+.sj-panel {
+  --sj-ink: var(--dsw-alias-label-primary, inherit);
+  --sj-muted: var(--dsw-alias-label-secondary, color-mix(in srgb, currentColor 62%, transparent));
+  --sj-surface: var(--dsw-alias-bg-layer-1, color-mix(in srgb, currentColor 4%, transparent));
+  --sj-border: var(--dsw-alias-border-l2, color-mix(in srgb, currentColor 16%, transparent));
+  --sj-accent: var(--dsw-alias-brand-primary, #4b6bfb);
+  --sj-error: var(--dsw-alias-state-error-primary, #c64545);
+  --sj-ok: var(--dsw-alias-state-success-primary, #248a68);
+  display: flex; flex-direction: column; gap: 10px;
+  height: 100%; min-height: 0; overflow-y: auto; padding: 10px 10px 24px;
+  box-sizing: border-box; color: var(--sj-ink); font-size: 13px; line-height: 1.6;
+}
+.sj-panel * { box-sizing: border-box; }
+.sj-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sj-title { font-size: 15px; font-weight: 600; }
+.sj-meta { margin-top: 2px; font-size: 12px; color: var(--sj-muted); }
+.sj-btn {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center;
+  min-height: 28px; padding: 4px 11px; border-radius: 7px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--sj-accent) 42%, var(--sj-border));
+  background: color-mix(in srgb, var(--sj-accent) 11%, var(--sj-surface));
+  color: var(--sj-ink); font: inherit; font-size: 12px; line-height: 1.3; white-space: nowrap;
+}
+.sj-btn:hover:not(:disabled) { border-color: var(--sj-accent); }
+.sj-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.sj-btn-small { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+.sj-btn-plain { background: var(--sj-surface); border-color: var(--sj-border); }
+.sj-box { padding: 7px 9px; border-radius: 8px; border: 1px solid var(--sj-border); background: var(--sj-surface); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.sj-error { color: var(--sj-error); border-color: color-mix(in srgb, var(--sj-error) 40%, var(--sj-border)); }
+.sj-notice { color: var(--sj-ok); }
+.sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
+.sj-list { display: flex; flex-direction: column; gap: 9px; }
+.sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
+.sj-rowhead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.sj-code { padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--sj-accent) 13%, transparent); color: var(--sj-accent); font-size: 11px; font-weight: 600; }
+.sj-time { font-size: 12px; color: var(--sj-muted); word-break: break-word; }
+.sj-line { font-size: 12px; word-break: break-word; }
+.sj-label { display: inline-block; margin-right: 5px; color: var(--sj-muted); font-size: 11px; }
+.sj-body { font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
+.sj-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.sj-edit { display: flex; flex-direction: column; gap: 7px; }
+.sj-field { display: flex; flex-direction: column; gap: 3px; }
+.sj-input {
+  width: 100%; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--sj-border);
+  background: var(--dsw-specific-input-major, transparent); color: var(--sj-ink);
+  font: inherit; font-size: 12px; line-height: 1.5;
+}
+.sj-textarea { min-height: 90px; resize: vertical; white-space: pre-wrap; }
+`
+
+    const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
+    const messageOf = error => String(error?.message || error || '操作失败')
+
+    function makeDraft(row) {
+      return {
+        time_span: row.time_span,
+        location: row.location,
+        summary: row.summary,
+        chronicle_text: row.chronicle_text,
+      }
+    }
+
+    function Panel({ ui, gameId }) {
+      const mountedRef = React.useRef(true)
+      const [view, setView] = React.useState(null)
+      const [loading, setLoading] = React.useState(true)
+      const [error, setError] = React.useState('')
+      const [notice, setNotice] = React.useState('')
+      const [summarizing, setSummarizing] = React.useState(false)
+      const [editing, setEditing] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
+      const [saving, setSaving] = React.useState(false)
+
+      React.useEffect(() => {
+        mountedRef.current = true
+        return () => { mountedRef.current = false }
+      }, [])
+
+      const load = React.useCallback(async (options = {}) => {
+        const silent = options.silent === true
+        if (!gameId) {
+          if (mountedRef.current) {
+            setView(null)
+            setLoading(false)
+          }
+          return
+        }
+        if (!silent) setLoading(true)
+        try {
+          const next = await call(ui, 'read', { gameId })
+          if (!mountedRef.current) return
+          setView(next)
+          setError('')
+        } catch (err) {
+          if (mountedRef.current) setError(messageOf(err))
+        } finally {
+          if (mountedRef.current) setLoading(false)
+        }
+      }, [ui, gameId])
+
+      React.useEffect(() => {
+        setEditing(null)
+        setDraft(null)
+        setNotice('')
+        setError('')
+        setView(null)
+        load()
+      }, [gameId, load])
+
+      const rows = Array.isArray(view?.rows) ? view.rows : []
+      const coveredThrough = Number(view?.coveredThrough) || 0
+      const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
+
+      const onSummarize = async () => {
+        if (!gameId || summarizing) return
+        setSummarizing(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'summarize', { gameId })
+          if (!mountedRef.current) return
+          setNotice(result?.added > 0 ? `已新增 ${result.added} 条纪要。` : (result?.message || '没有新的剧情需要整理。'))
+          await load({ silent: true })
+        } catch (err) {
+          if (mountedRef.current) setError(messageOf(err))
+        } finally {
+          if (mountedRef.current) setSummarizing(false)
+        }
+      }
+
+      const startEdit = row => {
+        setEditing(row.code_index)
+        setDraft(makeDraft(row))
+        setError('')
+        setNotice('')
+      }
+
+      const cancelEdit = () => {
+        if (saving) return
+        setEditing(null)
+        setDraft(null)
+      }
+
+      const saveEdit = async () => {
+        if (!gameId || !editing || !draft || saving) return
+        setSaving(true)
+        setError('')
+        setNotice('')
+        try {
+          await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
+          if (!mountedRef.current) return
+          setEditing(null)
+          setDraft(null)
+          setNotice('已保存。')
+          await load({ silent: true })
+        } catch (err) {
+          if (mountedRef.current) setError(messageOf(err))
+        } finally {
+          if (mountedRef.current) setSaving(false)
+        }
+      }
+
+      const busyAfter = !!(view?.busy)
+      const statusText = !gameId
+        ? '请先打开一局游戏'
+        : currentTurn > 0
+          ? `当前第 ${currentTurn} 轮 · ${coveredThrough > 0 ? `已整理至第 ${coveredThrough} 轮` : '尚未整理'}${busyAfter ? ' · 对局处理中' : ''}`
+          : '暂无剧情'
+
+      const renderField = (key, label, multiline) => h('label', { className: 'sj-field', key },
+        h('span', { className: 'sj-label' }, label),
+        multiline
+          ? h('textarea', {
+              className: 'sj-input sj-textarea', value: draft[key], disabled: saving, rows: 6,
+              onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })),
+            })
+          : h('input', {
+              className: 'sj-input', type: 'text', value: draft[key], disabled: saving,
+              onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })),
+            }))
+
+      return h('div', { className: 'sj-panel' },
+        h('style', null, CSS),
+        h('div', { className: 'sj-head' },
+          h('div', null,
+            h('div', { className: 'sj-title' }, '纪要表'),
+            h('div', { className: 'sj-meta' }, statusText)),
+          h('button', {
+            type: 'button', className: 'sj-btn', disabled: !gameId || summarizing || saving || !!editing,
+            onClick: onSummarize,
+          }, summarizing ? '正在整理…' : '整理纪要')),
+        error ? h('div', { className: 'sj-box sj-error' }, error) : null,
+        notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
+        loading
+          ? h('div', { className: 'sj-empty' }, '读取中…')
+          : rows.length === 0
+            ? h('div', { className: 'sj-empty' }, '还没有纪要。点击「整理纪要」，按当前剧情生成。')
+            : h('div', { className: 'sj-list' }, rows.map(row => {
+                const isEditing = editing === row.code_index && !!draft
+                return h('div', { className: 'sj-card', key: row.code_index },
+                  isEditing
+                    ? h('div', { className: 'sj-edit' },
+                        h('div', { className: 'sj-rowhead' },
+                          h('span', { className: 'sj-code' }, row.code_index),
+                          h('span', { className: 'sj-time' }, '编辑纪要')),
+                        renderField('time_span', '时间跨度', false),
+                        renderField('location', '地点', false),
+                        renderField('summary', '概览', false),
+                        renderField('chronicle_text', '纪要', true),
+                        h('div', { className: 'sj-actions' },
+                          h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                          h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                    : h(React.Fragment, null,
+                        h('div', { className: 'sj-rowhead' },
+                          h('span', { className: 'sj-code' }, row.code_index),
+                          h('span', { className: 'sj-time' }, row.time_span)),
+                        h('div', { className: 'sj-line' }, h('span', { className: 'sj-label' }, '地点'), row.location),
+                        h('div', { className: 'sj-line' }, h('span', { className: 'sj-label' }, '概览'), row.summary),
+                        h('div', { className: 'sj-body' }, row.chronicle_text),
+                        h('div', { className: 'sj-actions' },
+                          h('button', {
+                            type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                            disabled: summarizing || saving || !!editing,
+                            onClick: () => startEdit(row),
+                          }, '编辑'))))
+              })))
+    }
+
+    return {
+      name: PLUGIN,
+      inject: ['tavernUi'],
+      apply(ctx) {
+        const ui = ctx?.tavernUi
+        if (!ui || Number(ui.apiVersion) < 2) return
+        if (typeof ui.registerPanel !== 'function') return
+        try {
+          ui.registerPanel({
+            id: PANEL_ID,
+            title: '数据库',
+            render: ({ gameId }) => h(Panel, { ui, gameId }),
+          })
+        } catch (error) {
+          try { console.warn('[shujuku] 注册面板失败:', error?.message || error) } catch { /* ignore */ }
+        }
+      },
+      __test: { PANEL_ID, Panel, makeDraft },
+    }
+  },
+})

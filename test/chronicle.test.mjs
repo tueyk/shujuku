@@ -1,0 +1,163 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  RECENT_WINDOW_ROWS,
+  MAX_SECTION_CHARS,
+  MAX_TURN_RECORD_BYTES,
+  applyRowEditToRecords,
+  buildDeltaRecord,
+  buildSummaryPrompt,
+  charCount,
+  nextCodeIndex,
+  normalizeNewRows,
+  reconstructChronicle,
+  recordByteLength,
+  renderChronicleSection,
+  validateDeltaData,
+  validateRowFields,
+  validateStoredRow,
+  TIME_SPAN_PATTERN,
+} from '../lib/chronicle.mjs'
+
+function textOf(length, ch = '记') { return ch.repeat(length) }
+
+function fields(overrides = {}) {
+  return {
+    time_span: '2026-03-15 09:00 ~ 2026-03-15 09:30',
+    location: '旧城区·茶馆',
+    chronicle_text: textOf(240),
+    summary: '茶馆会面获取线索',
+    ...overrides,
+  }
+}
+
+function row(code, overrides = {}) {
+  return { ...fields(overrides), code_index: code }
+}
+
+function record(turn, textVersion, rows) {
+  return {
+    turn,
+    textVersion,
+    data: { version: 1, kind: 'chronicle-delta', throughTurn: turn, rows },
+  }
+}
+
+test('纪要行校验：字段、时间跨度格式、正文字数与概览字数', () => {
+  const ok = validateRowFields(fields())
+  assert.equal(ok.time_span, '2026-03-15 09:00 ~ 2026-03-15 09:30')
+  assert.equal(TIME_SPAN_PATTERN.test(ok.time_span), true)
+  assert.equal(charCount(ok.chronicle_text), 240)
+  assert.throws(() => validateRowFields({ ...fields(), time_span: '2026-03-15 09:00' }), /时间跨度格式/)
+  assert.throws(() => validateRowFields({ ...fields(), location: '   ' }), /地点不能为空/)
+  assert.throws(() => validateRowFields({ ...fields(), chronicle_text: textOf(239) }), /240–480/)
+  assert.throws(() => validateRowFields({ ...fields(), chronicle_text: textOf(481) }), /240–480/)
+  assert.throws(() => validateRowFields({ ...fields(), summary: textOf(31) }), /概览不能超过 30 字/)
+  assert.throws(() => normalizeNewRows([]), /非空/)
+  assert.throws(() => validateStoredRow({ ...fields(), code_index: 'AM1' }), /编码索引无效/)
+})
+
+test('编码索引按现有最大编号递增，并拒绝重复或越界', () => {
+  assert.equal(nextCodeIndex([]), 'AM0001')
+  assert.equal(nextCodeIndex([row('AM0001'), row('AM0003')]), 'AM0004')
+  assert.throws(() => nextCodeIndex([row('AM0001'), row('AM0001')]), /编码索引重复/)
+  assert.throws(() => nextCodeIndex([row('AM9999')]), /AM9999 上限/)
+})
+
+test('一次整理的增量记录：分配编码索引、组装并校验 64 KB 上限', () => {
+  const existing = [row('AM0001'), row('AM0003')]
+  const data = buildDeltaRecord({ existingRows: existing, newRows: [fields(), fields({ summary: '第二条概要' })], throughTurn: 5 })
+  assert.equal(data.version, 1)
+  assert.equal(data.kind, 'chronicle-delta')
+  assert.equal(data.throughTurn, 5)
+  assert.deepEqual(data.rows.map(r => r.code_index), ['AM0004', 'AM0005'])
+  assert.ok(recordByteLength(data) < MAX_TURN_RECORD_BYTES)
+  assert.throws(() => validateDeltaData({ ...data, rows: [data.rows[0], data.rows[0]] }), /编码索引重复/)
+  assert.throws(() => validateDeltaData({ ...data, version: 2 }), /版本无效/)
+})
+
+test('按轮增量记录还原为当前剧情线的纪要表', () => {
+  const r1 = record(2, 'v1', [row('AM0001')])
+  const r2 = record(4, 'v1', [row('AM0002'), row('AM0003')])
+  const out = reconstructChronicle([r2, r1])
+  assert.deepEqual(out.records.map(r => r.turn), [2, 4])
+  assert.deepEqual(out.rows.map(r => r.code_index), ['AM0001', 'AM0002', 'AM0003'])
+  assert.equal(out.coveredThrough, 4)
+  assert.throws(() => reconstructChronicle([r1, record(3, 'v1', [row('AM0001')])]), /编码索引重复/)
+  assert.throws(() => reconstructChronicle([r1, r1]), /多条纪要记录/)
+  assert.throws(() => reconstructChronicle([{ ...r1, data: { version: 1, kind: 'chronicle-delta', throughTurn: 2, rows: [] } }]), /没有内容/)
+})
+
+test('编辑某条纪要只改所在按轮记录', () => {
+  const r1 = record(2, 'v1', [row('AM0001')])
+  const r2 = record(4, 'v1', [row('AM0002', { summary: '第二条概要' }), row('AM0003', { summary: '第三条概要' })])
+  const next = applyRowEditToRecords([r1, r2], 'AM0002', { summary: '改过的概览', location: '城东·诊所' })
+  assert.equal(next.record.turn, 4)
+  assert.equal(next.record.textVersion, 'v1')
+  assert.equal(next.row.summary, '改过的概览')
+  assert.equal(next.data.rows[0].summary, '改过的概览')
+  assert.equal(next.data.rows[1].summary, '第三条概要')
+  assert.equal(r2.data.rows[0].summary, '第二条概要') // 入参不被原地修改
+  assert.throws(() => applyRowEditToRecords([r1, r2], 'AM0002', { code_index: 'AM0009' }), /编码索引不能修改/)
+  assert.throws(() => applyRowEditToRecords([r1, r2], 'AM9999', { summary: 'x' }), /未找到/)
+  assert.throws(() => applyRowEditToRecords([r1, r2], 'AM0002', { chronicle_text: '太短' }), /240–480/)
+  assert.throws(() => applyRowEditToRecords([r1, r2], 'AM0002', {}), /没有要修改的内容/)
+})
+
+test('注入文本：最近窗口 15 条、按时间顺序、不超 8000 字', () => {
+  assert.equal(renderChronicleSection([]), '')
+  const rows = Array.from({ length: 20 }, (_, i) => row(`AM${String(i + 1).padStart(4, '0')}`, { summary: `第${i + 1}条概览` }))
+  const text = renderChronicleSection(rows)
+  assert.ok(RECENT_WINDOW_ROWS === 15)
+  assert.ok(text.length <= MAX_SECTION_CHARS)
+  assert.ok(text.includes('[AM0006]'))
+  assert.ok(text.includes('[AM0020]'))
+  assert.ok(!text.includes('[AM0005]'))
+  assert.ok(text.includes('另有 5 条更早的纪要未列出'))
+  assert.ok(text.indexOf('[AM0006]') < text.indexOf('[AM0007]'))
+  assert.ok(text.indexOf('[AM0020]') < text.indexOf('另有 5 条'))
+
+  const longRows = Array.from({ length: 15 }, (_, i) => row(`AM${String(i + 1).padStart(4, '0')}`, { chronicle_text: textOf(480) }))
+  const longText = renderChronicleSection(longRows)
+  assert.ok(longText.length <= MAX_SECTION_CHARS)
+  assert.ok(longText.includes('[AM0015]'))
+  assert.ok(!longText.includes('[AM0001]'))
+  const selectedCount = (longText.match(/^- \[AM\d{4}\]/gm) || []).length
+  assert.ok(selectedCount >= 1 && selectedCount < 15)
+  assert.ok(longText.includes(`另有 ${15 - selectedCount} 条更早的纪要未列出`))
+})
+
+test('整理工单提示词包含字段规则、已有末尾纪要与新增剧情', () => {
+  const rows = [row('AM0001'), row('AM0002'), row('AM0003'), row('AM0004')]
+  const prompt = buildSummaryPrompt({
+    rows,
+    storyTurns: [
+      { turn: 5, input: '推开茶馆的门', text: '门轴发出轻响，掌柜抬头。' },
+      { turn: 6, input: '询问失踪货物', text: '掌柜递出一本旧账册。' },
+    ],
+    fromTurn: 5,
+    toTurn: 6,
+  })
+  assert.ok(prompt.includes('纪要表'))
+  assert.ok(prompt.includes('chronicle_submit'))
+  assert.ok(prompt.includes('240–480'))
+  assert.ok(prompt.includes('YYYY-MM-DD HH:MM ~ YYYY-MM-DD HH:MM'))
+  assert.ok(prompt.includes('第 5 至第 6 轮'))
+  assert.ok(prompt.includes('推开茶馆的门'))
+  assert.ok(prompt.includes('旧账册'))
+  assert.ok(prompt.includes('[AM0002]'))
+  assert.ok(prompt.includes('[AM0004]'))
+  assert.ok(!prompt.includes('[AM0001]'))
+  assert.ok(prompt.indexOf('[AM0002]') < prompt.indexOf('[AM0004]'))
+})
+
+test('64 KB 测算：单条 480 字增量远低于上限，整表快照累计后会超限', () => {
+  const data = buildDeltaRecord({ existingRows: [], newRows: [fields({ chronicle_text: textOf(480) })], throughTurn: 1 })
+  const bytes = recordByteLength(data)
+  assert.ok(bytes < 3 * 1024, `single 480-char delta is ${bytes} bytes`)
+  const fortyFiveRows = Array.from({ length: 45 }, (_, i) => row(`AM${String(i + 1).padStart(4, '0')}`, { chronicle_text: textOf(480) }))
+  const fullSnapshot = { version: 1, kind: 'chronicle-delta', throughTurn: 45, rows: fortyFiveRows }
+  // 45 条 × 480 字的整表快照会超过 64 KB；所以首版按轮只存本次新增，而不是每轮存整表。
+  assert.ok(recordByteLength(fullSnapshot) > MAX_TURN_RECORD_BYTES, `45-row snapshot is ${recordByteLength(fullSnapshot)} bytes`)
+  assert.throws(() => buildDeltaRecord({ existingRows: [], newRows: fortyFiveRows.map(({ code_index, ...rest }) => rest), throughTurn: 45 }), /64 KB/)
+})

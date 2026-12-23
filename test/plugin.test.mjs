@@ -1,0 +1,366 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { apply } from '../index.mjs'
+import { RECORD_VERSION } from '../lib/chronicle.mjs'
+
+const GAME = 'g1'
+const encoder = new TextEncoder()
+
+function pluginError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+function fields(i = 1, overrides = {}) {
+  return {
+    time_span: '2026-03-15 09:00 ~ 2026-03-15 09:30',
+    location: '旧城区·茶馆',
+    chronicle_text: `第${i}条`.padEnd(240, '记'),
+    summary: `第${i}条概览`,
+    ...overrides,
+  }
+}
+
+function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
+  const handlers = new Map()
+  const effectCleanups = []
+  const records = []
+  const turns = new Map([[1, { input: '', text: '开场白：故事开始。' }]])
+  const versions = new Map([[1, 'v1']])
+  const state = { gameId: GAME, turn: 1, generating: false, settling: false, busy: false }
+  const calls = { listTurnData: [], getHistory: [], saveTurnData: [], runTask: [] }
+  let turnSectionDef = null
+  let runTask = runTaskImpl || (async () => ({ text: '' }))
+
+  const tavern = {
+    apiVersion: 8,
+    ...(turnDataPage ? { capabilities: { turnDataPage: 1 } } : {}),
+    handle(route, fn) { handlers.set(route, fn) },
+    turnSection(def) { turnSectionDef = def },
+    async getTurnState({ gameId }) {
+      if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
+      return {
+        gameId,
+        turn: state.turn,
+        textVersion: state.turn > 0 ? versions.get(state.turn) ?? null : null,
+        greeting: false,
+        generating: state.generating,
+        settling: state.settling,
+        busy: state.busy || state.generating || state.settling,
+        settled: !(state.busy || state.generating || state.settling),
+      }
+    },
+    async getHistory({ gameId, from, to }) {
+      if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
+      calls.getHistory.push({ from, to })
+      const out = []
+      for (let turn = Math.max(1, from); turn <= Math.min(to, state.turn, from + 49); turn += 1) {
+        const item = turns.get(turn)
+        if (item && versions.has(turn)) out.push({ turn, input: item.input, text: item.text, rawText: item.text })
+      }
+      return out
+    },
+    async listTurnData(args) {
+      calls.listTurnData.push({ ...args })
+      const { gameId, turn, textVersion, from = 1, to = turn, limit = 20, cursor } = args
+      if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
+      if (turn !== state.turn || textVersion !== versions.get(turn)) throw pluginError('TAVERN_PLUGIN_STALE_VERSION', 'anchor stale')
+      let visible = records
+        .filter(rec => rec.turn >= from && rec.turn <= to && rec.turn <= state.turn && rec.textVersion === versions.get(rec.turn))
+        .sort((a, b) => b.turn - a.turn)
+      if (cursor && Number.isInteger(cursor.before)) visible = visible.filter(rec => rec.turn < cursor.before)
+      const page = visible.slice(0, limit)
+      const nextCursor = visible.length > limit ? { before: page[page.length - 1].turn } : null
+      return { records: page.map(rec => ({ turn: rec.turn, textVersion: rec.textVersion, data: structuredClone(rec.data) })), nextCursor }
+    },
+    async saveTurnData({ gameId, turn, textVersion, data }) {
+      calls.saveTurnData.push({ turn, textVersion })
+      if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
+      if (!Number.isSafeInteger(turn) || turn < 1 || turn > state.turn || !versions.has(turn)) {
+        throw pluginError('TAVERN_PLUGIN_TURN_UNAVAILABLE', '这一轮不存在')
+      }
+      if (textVersion !== versions.get(turn)) throw pluginError('TAVERN_PLUGIN_STALE_VERSION', 'textVersion 已变化')
+      if (encoder.encode(JSON.stringify(data)).length > 64 * 1024) throw new Error('超过 64 KB')
+      const found = records.find(rec => rec.turn === turn && rec.textVersion === textVersion)
+      if (found) found.data = structuredClone(data)
+      else records.push({ turn, textVersion, data: structuredClone(data) })
+    },
+    async runTask(input) {
+      calls.runTask.push(input)
+      return await runTask(input)
+    },
+  }
+
+  const ctx = {
+    tavern,
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+    },
+  }
+  apply(ctx)
+
+  return {
+    handlers,
+    calls,
+    records,
+    state,
+    versions,
+    turns,
+    get turnSectionDef() { return turnSectionDef },
+    setRunTask(fn) { runTask = fn },
+    addTurn(text, version = 'v1', input = '') {
+      const turn = state.turn + 1
+      turns.set(turn, { input, text })
+      versions.set(turn, version)
+      state.turn = turn
+      return turn
+    },
+    dispose() { for (const fn of effectCleanups) fn() },
+  }
+}
+
+function submitRows(rows) {
+  return async input => {
+    const tool = input.tools.find(item => item.name === 'chronicle_submit')
+    assert.ok(tool, '工单应包含 chronicle_submit 工具')
+    const result = await tool.execute({ rows })
+    assert.equal(result.ok, true, `工具提交应通过：${JSON.stringify(result)}`)
+    return { text: '已提交' }
+  }
+}
+
+async function callHost(host, route, args) {
+  const handler = host.handlers.get(`shujuku/${route}`)
+  assert.equal(typeof handler, 'function', `应注册 ${route}`)
+  return await handler(args)
+}
+
+test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
+  const host = createFakeHost()
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/read', 'shujuku/summarize', 'shujuku/update'])
+  assert.equal(host.turnSectionDef.name, 'chronicle')
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false })
+})
+
+test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：主角推开茶馆的门，向掌柜打听失踪货物。', 'v1', '推门进去')
+  const inputs = []
+  host.setRunTask(async input => {
+    inputs.push(input)
+    const tool = input.tools[0]
+    const result = await tool.execute({ rows: [fields(2, { summary: '茶馆打听失踪货物' })] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+
+  const first = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(first, { ok: true, added: 1, throughTurn: 2 })
+  assert.equal(host.records.length, 1)
+  assert.equal(host.records[0].turn, 2)
+  assert.equal(host.records[0].textVersion, 'v1')
+  assert.equal(host.records[0].data.version, RECORD_VERSION)
+  assert.equal(host.records[0].data.kind, 'chronicle-delta')
+  assert.equal(host.records[0].data.throughTurn, 2)
+  assert.deepEqual(host.records[0].data.rows.map(r => r.code_index), ['AM0001'])
+  assert.ok(encoder.encode(JSON.stringify(host.records[0].data)).length < 64 * 1024)
+
+  assert.equal(inputs[0].taskName, 'chronicle-summary')
+  assert.equal(inputs[0].title, '整理纪要')
+  assert.equal(inputs[0].turn, 2)
+  assert.equal(inputs[0].tools[0].name, 'chronicle_submit')
+  assert.ok(inputs[0].prompt.includes('第 1 轮'))
+  assert.ok(inputs[0].prompt.includes('第 2 轮'))
+  assert.ok(inputs[0].prompt.includes('推门进去'))
+  assert.ok(inputs[0].prompt.includes('开场白：故事开始。'))
+  assert.deepEqual(host.calls.listTurnData[0], { gameId: GAME, turn: 2, textVersion: 'v1', from: 1, to: 2, limit: 50 })
+
+  host.addTurn('第三轮正文：掌柜递出旧账册。', 'v1', '翻看账册')
+  host.addTurn('第四轮正文：账册缺了一页。', 'v1', '追问缺页')
+  host.setRunTask(submitRows([fields(3, { summary: '账册缺页' })]))
+
+  const second = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(second, { ok: true, added: 1, throughTurn: 4 })
+  assert.equal(host.records.length, 2)
+  assert.equal(host.records[1].turn, 4)
+  assert.deepEqual(host.records[1].data.rows.map(r => r.code_index), ['AM0002'])
+  assert.ok(inputs.length === 1) // 本地 inputs 只收了第一次；核对第二次通过 calls.runTask
+  const secondInput = host.calls.runTask[1]
+  assert.ok(secondInput.prompt.includes('本次新增剧情（第 3 至第 4 轮）'))
+  assert.ok(secondInput.prompt.includes('第 3 轮') && secondInput.prompt.includes('第 4 轮'))
+  assert.ok(!secondInput.prompt.includes('开场白：故事开始。'))
+  assert.ok(secondInput.prompt.includes('[AM0001]'))
+
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 4)
+  assert.equal(view.coveredThrough, 4)
+  assert.deepEqual(view.rows.map(r => r.code_index), ['AM0001', 'AM0002'])
+  assert.deepEqual(view.rows.map(r => r.summary), ['茶馆打听失踪货物', '账册缺页'])
+
+  const runCountBefore = host.calls.runTask.length
+  const third = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(third, { ok: true, added: 0, throughTurn: 4, message: '没有新的剧情需要整理。' })
+  assert.equal(host.calls.runTask.length, runCountBefore)
+})
+
+test('模型提交非法纪要：返回校验错误、不写入已有纪要；修正后可写入', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  const outcomes = []
+  host.setRunTask(async input => {
+    const bad = await input.tools[0].execute({ rows: [fields(2, { chronicle_text: '太短' })] })
+    outcomes.push(bad)
+    return { text: 'done' }
+  })
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /模型提交的纪要未通过校验.*240–480/)
+  assert.equal(outcomes[0].ok, false)
+  assert.match(outcomes[0].error, /240–480/)
+  assert.equal(host.records.length, 0)
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows, [])
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  const outcomes2 = []
+  host2.setRunTask(async input => {
+    outcomes2.push(await input.tools[0].execute({ rows: [{ ...fields(2), time_span: '错了' }] }))
+    outcomes2.push(await input.tools[0].execute({ rows: [fields(2, { summary: '修正后概要' })] }))
+    // 已经成功提交后再提交应被拒绝，且不改变已捕获结果
+    outcomes2.push(await input.tools[0].execute({ rows: [fields(3, { summary: '重复提交' })] }))
+    return { text: 'done' }
+  })
+  const res = await callHost(host2, 'summarize', { gameId: GAME })
+  assert.deepEqual(res, { ok: true, added: 1, throughTurn: 2 })
+  assert.equal(outcomes2[0].ok, false)
+  assert.equal(outcomes2[1].ok, true)
+  assert.equal(outcomes2[2].ok, false)
+  assert.match(outcomes2[2].error, /已经提交过/)
+  assert.deepEqual(host2.records[0].data.rows.map(r => r.summary), ['修正后概要'])
+})
+
+test('对局忙碌时拒绝整理；同一局并发整理被拒绝', async () => {
+  const busyHost = createFakeHost()
+  busyHost.addTurn('第二轮正文。', 'v1', '继续')
+  busyHost.state.busy = true
+  await assert.rejects(callHost(busyHost, 'summarize', { gameId: GAME }), /正在生成或结算/)
+  assert.equal(busyHost.calls.runTask.length, 0)
+
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  let releaseEntered
+  let releaseGate
+  const entered = new Promise(resolve => { releaseEntered = resolve })
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  host.setRunTask(async input => {
+    releaseEntered()
+    await gate
+    const result = await input.tools[0].execute({ rows: [fields(2)] })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  const first = callHost(host, 'summarize', { gameId: GAME })
+  await entered
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /正在整理纪要/)
+  releaseGate()
+  assert.equal((await first).ok, true)
+})
+
+test('整理期间剧情版本变化：保存被拒，不写入过期纪要', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({ rows: [fields(2)] })
+    assert.equal(result.ok, true)
+    host.versions.set(2, 'v2') // 模拟中途编辑/重生成，当前显示版本变了
+    return { text: 'ok' }
+  })
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /剧情在整理期间发生了变化/)
+  assert.equal(host.records.length, 0)
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows, [])
+})
+
+test('编辑纪要：更新所在的按轮记录，非法修改不写入', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '原始概览' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+
+  const updated = await callHost(host, 'update', {
+    gameId: GAME, codeIndex: 'AM0001', patch: { summary: '修改后的概览', location: '城东·诊所' },
+  })
+  assert.deepEqual(updated, { ok: true, code_index: 'AM0001' })
+  assert.equal(host.records.length, 1)
+  assert.equal(host.records[0].data.rows[0].summary, '修改后的概览')
+  assert.equal(host.records[0].data.rows[0].location, '城东·诊所')
+  assert.equal(host.records[0].data.rows[0].chronicle_text.length, 240)
+
+  await assert.rejects(callHost(host, 'update', {
+    gameId: GAME, codeIndex: 'AM0001', patch: { chronicle_text: '太短' },
+  }), /240–480/)
+  assert.equal(host.records[0].data.rows[0].summary, '修改后的概览')
+
+  await assert.rejects(callHost(host, 'update', {
+    gameId: GAME, codeIndex: 'AM0001', patch: { code_index: 'AM0002' },
+  }), /编码索引不能修改/)
+  await assert.rejects(callHost(host, 'update', {
+    gameId: GAME, codeIndex: 'AM9999', patch: { summary: '没有这条' },
+  }), /未找到/)
+  assert.equal(host.calls.saveTurnData.length, 2) // 一次整理保存 + 一次成功编辑保存
+})
+
+test('回退与换版本：只读当前剧情线的增量记录，重新整理编码索引重新接续', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '回退前的第一条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4, { summary: '回退前的第二条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.equal(host.records.length, 2)
+
+  // 回退到第 2 轮：第 4 轮记录不可见
+  host.state.turn = 2
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 2)
+  assert.equal(view.coveredThrough, 2)
+  assert.deepEqual(view.rows.map(r => r.code_index), ['AM0001'])
+  assert.deepEqual(view.rows.map(r => r.summary), ['回退前的第一条'])
+
+  // 重新走到第 4 轮，且版本换成 v2，旧第 4 轮记录不应被读出
+  host.addTurn('第三轮新正文。', 'v2', '新选择')
+  host.addTurn('第四轮新正文。', 'v2', '再选择')
+  host.setRunTask(submitRows([fields(4, { summary: '回退后的新第二条' })]))
+  const res = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(res, { ok: true, added: 1, throughTurn: 4 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.coveredThrough, 4)
+  assert.deepEqual(view.rows.map(r => r.code_index), ['AM0001', 'AM0002'])
+  assert.deepEqual(view.rows.map(r => r.summary), ['回退前的第一条', '回退后的新第二条'])
+  assert.equal(host.records.length, 3) // 旧第 4 轮记录仍在假宿主存储里，但当前剧情线读不到
+  assert.equal(host.records[2].textVersion, 'v2')
+  assert.deepEqual(host.records[2].data.rows.map(r => r.code_index), ['AM0002'])
+})
+
+test('turnSection 注入：有纪要时返回纪要文本，无纪要或读取失败时返回空串', async () => {
+  const host = createFakeHost()
+  const sectionText = () => host.turnSectionDef.text({ gameId: GAME, turn: host.state.turn + 1 })
+  assert.equal(await sectionText(), '')
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '注入测试概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  const text = await sectionText()
+  assert.ok(text.includes('【龙血玄黄·纪要表】'))
+  assert.ok(text.includes('[AM0001]'))
+  assert.ok(text.includes('注入测试概要'))
+  assert.ok(text.length <= 8000)
+  assert.equal(await host.turnSectionDef.text({ gameId: 'missing', turn: 1 }), '')
+})
+
+test('宿主缺少按轮分页能力时给出明确错误，注入返回空串', async () => {
+  const host = createFakeHost({ turnDataPage: false })
+  await assert.rejects(callHost(host, 'read', { gameId: GAME }), /未开放按轮分页数据接口/)
+  host.addTurn('第二轮正文。')
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /未开放按轮分页数据接口/)
+  assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+})

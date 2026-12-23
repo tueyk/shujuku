@@ -1,11 +1,49 @@
 // shujuku（龙血玄黄·数据库 DSH Tavern 移植）宿主侧入口。
-// 当前仅为最小插件骨架，尚未移植任何功能；只使用 DSH Tavern 公开插件接口。
+// 首版只做纪要表：手动整理、查看与编辑、按轮增量保存、下一轮正文注入。
+import { HANDLER_PREFIX, createChronicleService } from './lib/service.mjs'
+
 export const name = 'shujuku'
 export const inject = ['tavern']
 
+function warn(...args) {
+  try { console.warn('[shujuku]', ...args) } catch { /* ignore */ }
+}
+
 export function apply(ctx) {
   const tavern = ctx?.tavern
-  if (!tavern || typeof tavern !== 'object' || !(Number(tavern.apiVersion) >= 1)) {
-    return
+  if (!tavern || typeof tavern !== 'object' || !(Number(tavern.apiVersion) >= 2)) return
+
+  const service = createChronicleService(tavern)
+
+  const registerHandle = (route, handler) => {
+    if (typeof tavern.handle !== 'function') return
+    try {
+      tavern.handle(`${HANDLER_PREFIX}${route}`, handler)
+    } catch (error) {
+      warn('注册处理函数失败:', route, error?.message || error)
+    }
+  }
+
+  registerHandle('read', async args => service.readView(args?.gameId))
+  registerHandle('summarize', async args => service.summarize(args?.gameId))
+  registerHandle('update', async args => service.updateRow(args?.gameId, args?.codeIndex, args?.patch))
+
+  if (typeof tavern.turnSection === 'function') {
+    try {
+      tavern.turnSection({
+        name: 'chronicle',
+        text: async ({ gameId }) => service.renderPromptSection(gameId),
+      })
+    } catch (error) {
+      warn('注册纪要注入失败:', error?.message || error)
+    }
+  }
+
+  if (typeof ctx.effect === 'function') {
+    try {
+      ctx.effect(() => () => service.dispose(), 'shujuku: stop running chronicle work')
+    } catch (error) {
+      warn('注册清理回调失败:', error?.message || error)
+    }
   }
 }
