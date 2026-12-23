@@ -216,7 +216,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateProtagonist'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateOptions', 'shujuku/updateProtagonist'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -1367,4 +1367,61 @@ test('选项表：整理时随纪要生成四项下一轮选项，省略时沿�
   assert.equal(view.coveredThrough, 0)
   assert.equal(view.options.turn, 2)
   assert.equal(view.options.option_3, '主角递出清水安抚受惊的同行者')
+})
+
+test('手动编辑选项表：只改传入选项并保留同轮纪要；校验失败不写入；无数据可新建', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '带选项的整理' })],
+      global_state: globalState(),
+      protagonist: protagonist(),
+      options: options(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+
+  assert.deepEqual(await callHost(host, 'updateOptions', {
+    gameId: GAME, patch: { option_1: '主角翻看账册缺页对应的旧记录' },
+  }), { ok: true })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.options.option_1, '主角翻看账册缺页对应的旧记录')
+  assert.equal(view.options.option_2, options().option_2)
+  assert.equal(view.options.option_4, options().option_4)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(view.protagonist.char_name, '沈砚')
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.kind, 'shujuku-data')
+  assert.equal(record.data.tables.chronicle.rows[0].summary, '带选项的整理')
+  assert.equal(record.data.tables.options.option_1, '主角翻看账册缺页对应的旧记录')
+  assert.equal(record.data.tables.protagonist.char_name, '沈砚')
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'updateOptions', { gameId: GAME, patch: { option_2: '   ' } }), /选项二不能为空/)
+  await assert.rejects(callHost(host, 'updateOptions', { gameId: GAME, patch: { option_3: '甲'.repeat(121) } }), /选项三不能超过 120 字/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.options.option_1, '主角翻看账册缺页对应的旧记录')
+  assert.equal(view.options.option_2, options().option_2)
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'options' && entry.level === 'info' && entry.message === '选项已保存'))
+  assert.ok(logs.some(entry => entry.stage === 'options' && entry.level === 'error' && entry.message === '保存选项失败'))
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host2, 'updateOptions', { gameId: GAME, patch: options() }), { ok: true })
+  const view2 = await callHost(host2, 'read', { gameId: GAME })
+  assert.deepEqual(view2.rows, [])
+  assert.equal(view2.coveredThrough, 0)
+  assert.equal(view2.globalState, null)
+  assert.equal(view2.protagonist, null)
+  assert.equal(view2.options.turn, 2)
+  assert.equal(view2.options.option_3, options().option_3)
+  assert.equal(host2.records[0].data.kind, 'shujuku-data')
+  assert.equal(host2.records[0].data.tables.chronicle, undefined)
+  assert.equal(host2.records[0].data.tables.options.option_4, options().option_4)
 })

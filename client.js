@@ -113,6 +113,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(null)
       const [globalDraft, setGlobalDraft] = React.useState(null)
       const [protagonistDraft, setProtagonistDraft] = React.useState(null)
+      const [optionsDraft, setOptionsDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -192,6 +193,7 @@ window.__ModuleLoader__.load({
         setDraft(null)
         setGlobalDraft(null)
         setProtagonistDraft(null)
+        setOptionsDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -285,19 +287,33 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const startOptionsEdit = () => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__options__')
+        setOptionsDraft(options
+          ? { option_1: options.option_1, option_2: options.option_2, option_3: options.option_3, option_4: options.option_4 }
+          : { option_1: '', option_2: '', option_3: '', option_4: '' })
+        setError('')
+        setNotice('')
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
         setDraft(null)
         setGlobalDraft(null)
         setProtagonistDraft(null)
+        setOptionsDraft(null)
       }
 
       const saveEdit = async () => {
         if (!gameId || !editing || saving) return
         const editingGlobal = editing === '__global__'
         const editingProtagonist = editing === '__protagonist__'
-        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : !draft) return
+        const editingOptions = editing === '__options__'
+        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
@@ -306,6 +322,8 @@ window.__ModuleLoader__.load({
             await call(ui, 'updateGlobal', { gameId, patch: { ...globalDraft } })
           } else if (editingProtagonist) {
             await call(ui, 'updateProtagonist', { gameId, patch: { ...protagonistDraft } })
+          } else if (editingOptions) {
+            await call(ui, 'updateOptions', { gameId, patch: { ...optionsDraft } })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
           }
@@ -314,7 +332,8 @@ window.__ModuleLoader__.load({
           setDraft(null)
           setGlobalDraft(null)
           setProtagonistDraft(null)
-          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : '已保存。')
+          setOptionsDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -491,6 +510,13 @@ window.__ModuleLoader__.load({
           onChange: event => setProtagonistDraft(prev => ({ ...prev, [key]: event.target.value })),
         }))
 
+      const renderOptionsField = (key, label) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
+        h('span', { className: 'sj-label' }, label),
+        h('input', {
+          className: 'sj-input', type: 'text', value: optionsDraft?.[key] ?? '', placeholder: '第三人称行动选项，1–120 字', disabled: saving,
+          onChange: event => setOptionsDraft(prev => ({ ...prev, [key]: event.target.value })),
+        }))
+
       return h('div', { className: 'sj-panel' },
         h('style', null, CSS),
         h('div', { className: 'sj-head' },
@@ -587,18 +613,35 @@ window.__ModuleLoader__.load({
           : null,
         view
           ? h('div', { className: 'sj-global' },
-              h('div', { className: 'sj-global-title' }, options ? `选项表（第 ${options.turn} 轮更新）` : '选项表'),
-              options
+              editing === '__options__' && optionsDraft
                 ? h(React.Fragment, null,
-                    h('span', { className: 'sj-global-label' }, '选项一'),
-                    h('span', { className: 'sj-global-value' }, options.option_1),
-                    h('span', { className: 'sj-global-label' }, '选项二'),
-                    h('span', { className: 'sj-global-value' }, options.option_2),
-                    h('span', { className: 'sj-global-label' }, '选项三'),
-                    h('span', { className: 'sj-global-value' }, options.option_3),
-                    h('span', { className: 'sj-global-label' }, '选项四'),
-                    h('span', { className: 'sj-global-value' }, options.option_4))
-                : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，整理后显示。'))
+                    h('div', { className: 'sj-global-title' }, '编辑选项表'),
+                    renderOptionsField('option_1', '选项一'),
+                    renderOptionsField('option_2', '选项二'),
+                    renderOptionsField('option_3', '选项三'),
+                    renderOptionsField('option_4', '选项四'),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, options ? `选项表（第 ${options.turn} 轮更新）` : '选项表'),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startOptionsEdit,
+                      }, options ? '编辑' : '新建')),
+                    options
+                      ? h(React.Fragment, null,
+                          h('span', { className: 'sj-global-label' }, '选项一'),
+                          h('span', { className: 'sj-global-value' }, options.option_1),
+                          h('span', { className: 'sj-global-label' }, '选项二'),
+                          h('span', { className: 'sj-global-value' }, options.option_2),
+                          h('span', { className: 'sj-global-label' }, '选项三'),
+                          h('span', { className: 'sj-global-value' }, options.option_3),
+                          h('span', { className: 'sj-global-label' }, '选项四'),
+                          h('span', { className: 'sj-global-value' }, options.option_4))
+                      : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，可点「新建」手工填写，或整理后显示。')))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
