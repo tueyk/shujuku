@@ -156,3 +156,67 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
   assert.ok(!text.includes('编辑全局数据表'))
   assert.ok(text.includes('全局数据表（第 4 轮更新）'))
 })
+
+function cardButton(tree, title, label) {
+  const card = elementsOf(tree).find(el => el.props?.className === 'sj-global' && textOf(el).includes(title))
+  assert.ok(card, `应存在卡片 ${title}`)
+  const button = elementsOf(card).find(el => el.type === 'button' && textOf(el) === label)
+  assert.ok(button, `卡片 ${title} 应有按钮 ${label}`)
+  return button
+}
+
+test('client.js Panel：七张非纪要表的手工编辑保存分别调用正确接口与载荷', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const { Panel } = moduleDef.factory(() => harness.React).__test
+  const updates = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route.startsWith('shujuku/update')) {
+        updates.push({ route, args: structuredClone(args) })
+        return { ok: true }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const configs = [
+    { title: '全局数据表（第 4 轮更新）', editTitle: '编辑全局数据表', route: 'shujuku/updateGlobal', check: args => args.patch.current_location === '城东·诊所' && args.patch.elapsed_time === '1小时30分' },
+    { title: '主角信息表（第 4 轮更新）', editTitle: '编辑主角信息表', route: 'shujuku/updateProtagonist', check: args => args.patch.char_name === '沈砚' && args.patch.past_experience === '曾在旧档案室任职' },
+    { title: '选项表（第 4 轮更新）', editTitle: '编辑选项表', route: 'shujuku/updateOptions', check: args => args.patch.option_1 === '主角先去城东诊所' && args.patch.option_4 === '主角低声试探掌柜' },
+    { title: '主角技能表（第 4 轮更新）', editTitle: '编辑主角技能表', route: 'shujuku/updateSkills', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].skill_name === '野外急救' && args.rows[0].skill_type === '主动' },
+    { title: '背包物品表（第 4 轮更新）', editTitle: '编辑背包物品表', route: 'shujuku/updateInventory', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].item_name === '铜钥匙' && args.rows[0].quantity === '1' },
+    { title: '任务与事件表（第 4 轮更新）', editTitle: '编辑任务与事件表', route: 'shujuku/updateQuests', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].quest_name === '核查仓库失窃案' && args.rows[0].quest_type === '主线任务' && args.rows[0].current_progress === '刚接手' },
+    { title: '重要角色表（第 4 轮更新）', editTitle: '编辑重要角色表', route: 'shujuku/updateCharacters', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].name === '林默' && args.rows[0].is_absent === '否' && args.rows[0].key_items === '旧药箱' },
+  ]
+  const notices = ['全局数据已保存。', '主角信息已保存。', '选项已保存。', '主角技能已保存。', '背包物品已保存。', '任务与事件已保存。', '重要角色已保存。']
+  for (let i = 0; i < configs.length; i += 1) {
+    const config = configs[i]
+    cardButton(tree, config.title, '编辑').props.onClick()
+    tree = harness.render(render)
+    assert.ok(textOf(tree).includes(config.editTitle), `应打开 ${config.editTitle}`)
+    const saveButton = cardButton(tree, config.editTitle, '保存')
+    await saveButton.props.onClick()
+    tree = harness.render(render)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+    const last = updates.at(-1)
+    assert.equal(last.route, config.route)
+    assert.equal(last.args.gameId, 'g1')
+    assert.ok(config.check(last.args), `${config.route} 应提交当前表单值`)
+    assert.ok(textOf(tree).includes(notices[i]), `保存后应提示 ${notices[i]}`)
+    assert.ok(textOf(tree).includes(config.title))
+  }
+  assert.equal(updates.length, 7)
+})
