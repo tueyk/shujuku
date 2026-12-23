@@ -47,6 +47,10 @@ window.__ModuleLoader__.load({
 .sj-auto input { margin-top: 3px; accent-color: var(--sj-accent); }
 .sj-auto-text { display: flex; flex-direction: column; gap: 2px; }
 .sj-auto-hint { color: var(--sj-muted); font-size: 11px; line-height: 1.45; }
+.sj-global { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); font-size: 12px; }
+.sj-global-title { grid-column: 1 / -1; margin-bottom: 2px; font-size: 12px; font-weight: 600; }
+.sj-global-label { color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
+.sj-global-value { word-break: break-word; }
 .sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
 .sj-list { display: flex; flex-direction: column; gap: 9px; }
 .sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
@@ -201,6 +205,7 @@ window.__ModuleLoader__.load({
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const coveredThrough = Number(view?.coveredThrough) || 0
       const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
+      const globalState = view?.globalState ?? null
       const hasProgress = rows.length > 0 || coveredThrough > 0
 
       const onSummarize = async () => {
@@ -440,6 +445,18 @@ window.__ModuleLoader__.load({
             }, summarizing ? '正在整理…' : '整理纪要'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
+        globalState
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, `全局数据表（第 ${globalState.turn} 轮更新）`),
+              h('span', { className: 'sj-global-label' }, '当前地点'),
+              h('span', { className: 'sj-global-value' }, globalState.current_location),
+              h('span', { className: 'sj-global-label' }, '当前时间'),
+              h('span', { className: 'sj-global-value' }, globalState.cur_time),
+              h('span', { className: 'sj-global-label' }, '上轮场景时间'),
+              h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
+              h('span', { className: 'sj-global-label' }, '经过的时间'),
+              h('span', { className: 'sj-global-value' }, globalState.elapsed_time))
+          : null,
         h('label', { className: 'sj-auto' },
           h('input', {
             type: 'checkbox', checked: autoSummarize,

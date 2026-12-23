@@ -17,6 +17,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('每轮自动整理'))
   assert.ok(source.includes("call(ui, 'settings', { gameId })"))
   assert.ok(source.includes("call(ui, 'setAuto', { gameId, enabled: next })"))
+  assert.ok(source.includes('全局数据表'))
+  assert.ok(source.includes('globalState.current_location'))
+  assert.ok(source.includes('globalState.elapsed_time'))
 
   const React = {
     createElement() {},

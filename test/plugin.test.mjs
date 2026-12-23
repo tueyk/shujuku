@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../index.mjs'
 import { RECORD_VERSION } from '../lib/chronicle.mjs'
+import { normalizeGlobalState } from '../lib/global-state.mjs'
 
 const GAME = 'g1'
 const encoder = new TextEncoder()
@@ -16,6 +17,16 @@ function fields(i = 1, overrides = {}) {
     location: '旧城区·茶馆',
     chronicle_text: `第${i}条`.padEnd(240, '记'),
     summary: `第${i}条概览`,
+    ...overrides,
+  }
+}
+
+function globalState(overrides = {}) {
+  return {
+    current_location: '旧城区·茶馆',
+    cur_time: '0407-10-20 09:00',
+    prev_scene_time: null,
+    elapsed_time: '0分',
     ...overrides,
   }
 }
@@ -185,7 +196,7 @@ test('apply 注册处理函数与 turnSection，新对局读取为空', async ()
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -920,4 +931,129 @@ test('自动整理遇到手动整理进行中会等待，手动完成后不重�
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
   assert.deepEqual(view.rows.map(item => item.summary), ['手动先完成'])
   assert.equal(view.coveredThrough, 2)
+})
+
+test('全局数据表：整理同时保存，缺少时沿用上一条，编辑/删除/重置不改它', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆会面。', 'v1', '继续')
+  const submitted = []
+  host.setRunTask(async input => {
+    submitted.push(input)
+    const args = submitted.length === 1
+      ? { rows: [fields(2, { summary: '带全局状态' })], global_state: globalState() }
+      : submitted.length === 2
+        ? { rows: [fields(3, { summary: '沿用全局状态' })] }
+        : {
+            rows: [fields(4, { summary: '更新全局状态' })],
+            global_state: globalState({
+              current_location: '城东·诊所',
+              cur_time: '0407-10-20 10:30',
+              prev_scene_time: '0407-10-20 09:00',
+              elapsed_time: '1小时30分',
+            }),
+          }
+    const result = await input.tools[0].execute(args)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: 'ok' }
+  })
+
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  assert.equal(host.records[0].data.kind, 'shujuku-data')
+  assert.equal(host.records[0].data.version, 2)
+  assert.deepEqual(host.records[0].data.tables.globalState, normalizeGlobalState(globalState()))
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.globalState, {
+    turn: 2, textVersion: 'v1', current_location: '旧城区·茶馆', cur_time: '0407-10-20 09:00', prev_scene_time: null, elapsed_time: '0分',
+  })
+  assert.ok(host.calls.runTask[0].prompt.includes('全局数据表'))
+  assert.ok(host.calls.runTask[0].prompt.includes('尚未建立全局状态'))
+  assert.ok(host.calls.runTask[0].prompt.includes('global_state'))
+
+  host.addTurn('第三轮正文：继续调查。', 'v1', '继续')
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  assert.equal(host.records[1].data.kind, 'chronicle-delta') // 未提交全局状态且该轮原本没有其它表：保持旧格式
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 3)
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.ok(host.calls.runTask[1].prompt.includes('当前地点：旧城区·茶馆'))
+  assert.ok(host.calls.runTask[1].prompt.includes('当前时间：0407-10-20 09:00'))
+
+  host.addTurn('第四轮正文：转往城东诊所。', 'v1', '继续')
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 4 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.turn, 4)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.globalState.elapsed_time, '1小时30分')
+  assert.equal(view.globalState.prev_scene_time, '0407-10-20 09:00')
+
+  // 编辑包含全局状态的轮次记录：只改纪要，全局状态原样保留
+  await callHost(host, 'update', { gameId: GAME, codeIndex: 'AM0001', patch: { summary: '改过的第一条' } })
+  const editedRecord = host.records.find(record => record.turn === 2)
+  assert.equal(editedRecord.data.kind, 'shujuku-data')
+  assert.equal(editedRecord.data.tables.chronicle.rows[0].summary, '改过的第一条')
+  assert.deepEqual(editedRecord.data.tables.globalState, normalizeGlobalState(globalState()))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.find(item => item.code_index === 'AM0001').summary, '改过的第一条')
+  assert.equal(view.globalState.turn, 4)
+
+  // 删除最新轮次的唯一一行：该轮信封里的全局状态仍保留
+  await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0003' })
+  const deletedRecord = host.records.find(record => record.turn === 4)
+  assert.equal(deletedRecord.data.kind, 'shujuku-data')
+  assert.deepEqual(deletedRecord.data.tables.chronicle.rows, [])
+  assert.equal(deletedRecord.data.tables.globalState.cur_time, '0407-10-20 10:30')
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+  assert.equal(view.globalState.cur_time, '0407-10-20 10:30')
+
+  // 重置只清空纪要与整理进度，不删除全局数据
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.equal(view.globalState.turn, 4)
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  const resetRecord = host.records.find(record => record.turn === 4)
+  assert.equal(resetRecord.data.kind, 'shujuku-data')
+  assert.equal(resetRecord.data.tables.chronicle.throughTurn, 0)
+  assert.equal(resetRecord.data.tables.globalState.current_location, '城东·诊所')
+
+  const logs = (await callHost(host, 'logs', { limit: 200 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'save' && entry.detail.includes('"globalTime":"0407-10-20 09:00"')))
+  assert.ok(logs.some(entry => entry.stage === 'save' && entry.detail.includes('"globalTime":"0407-10-20 10:30"')))
+})
+
+test('全局状态校验失败不写纪要，修正后可同时保存；省略 global_state 仍可保存纪要', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  const outcomes = []
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    outcomes.push(await tool.execute({
+      rows: [fields(2, { summary: '第一次被拒' })],
+      global_state: globalState({ cur_time: '2024/01/01 09:00' }),
+    }))
+    outcomes.push(await tool.execute({
+      rows: [fields(2, { summary: '修正后保存' })],
+      global_state: globalState(),
+    }))
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  assert.equal(outcomes[0].ok, false)
+  assert.match(outcomes[0].error, /当前时间格式/)
+  assert.equal(outcomes[1].ok, true)
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows.map(item => item.summary), ['修正后保存'])
+  const validationLogs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(validationLogs.some(entry => entry.stage === 'tool' && entry.level === 'warn' && entry.detail.includes('当前时间格式')))
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  host2.setRunTask(submitRows([fields(2, { summary: '只提交纪要' })]))
+  assert.deepEqual(await callHost(host2, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 2 })
+  const view = await callHost(host2, 'read', { gameId: GAME })
+  assert.equal(view.globalState, null)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(host2.records[0].data.kind, 'chronicle-delta')
 })

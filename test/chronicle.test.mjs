@@ -8,6 +8,7 @@ import {
   applyRowEditToRecords,
   buildDeltaRecord,
   buildSummaryPrompt,
+  buildSummaryToolSchema,
   charCount,
   createClearedRecord,
   nextCodeIndex,
@@ -228,6 +229,28 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(prompt.includes('[AM0004]'))
   assert.ok(!prompt.includes('[AM0001]'))
   assert.ok(prompt.indexOf('[AM0002]') < prompt.indexOf('[AM0004]'))
+  assert.ok(prompt.includes('全局数据表'))
+  assert.ok(prompt.includes('尚未建立全局状态'))
+  assert.ok(prompt.includes('global_state'))
+  const withGlobal = buildSummaryPrompt({
+    rows,
+    storyTurns: [{ turn: 7, input: '继续前行', text: '主角走向城东。' }],
+    fromTurn: 7,
+    toTurn: 7,
+    globalState: {
+      current_location: '旧城区·茶馆', cur_time: '0407-10-20 09:00', prev_scene_time: null, elapsed_time: '0分',
+    },
+  })
+  assert.ok(withGlobal.includes('当前地点：旧城区·茶馆'))
+  assert.ok(withGlobal.includes('当前时间：0407-10-20 09:00'))
+  assert.ok(withGlobal.includes('上轮场景时间：（无）'))
+  assert.ok(withGlobal.includes('已经过的时间：0分'))
+  const schema = buildSummaryToolSchema()
+  assert.equal(schema.properties.global_state.type, 'object')
+  for (const key of ['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time']) {
+    assert.ok(schema.properties.global_state.properties[key])
+  }
+  assert.deepEqual(schema.required, ['rows', 'global_state'])
 })
 
 test('64 KB 测算：单条 480 字增量远低于上限，整表快照累计后会超限', () => {
