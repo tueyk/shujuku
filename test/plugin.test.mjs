@@ -261,7 +261,7 @@ test('apply 注册处理函数与 turnSection，新对局读取为空', async ()
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [] })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [], floors: { 1: 1 }, currentFloor: 1, coveredFloor: 0 })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -682,6 +682,8 @@ test('不连续轮次编号：按当前可见的第 1、2、120 轮整理，下�
   assert.equal(view.turn, 120)
   assert.deepEqual(view.rows, [])
   assert.equal(view.coveredThrough, 0)
+  assert.equal(view.currentFloor, 3)
+  assert.deepEqual(view.floors, { 120: 3 })
 
   host.setRunTask(submitRows([fields(1, { summary: '不连续轮次整理' })]))
   const first = await callHost(host, 'summarize', { gameId: GAME })
@@ -697,7 +699,7 @@ test('不连续轮次编号：按当前可见的第 1、2、120 轮整理，下�
   assert.equal(host.records[0].turn, 120)
   assert.equal(host.records[0].data.throughTurn, 120)
   assert.deepEqual(host.records[0].data.rows.map(item => item.code_index), ['AM0001'])
-  assert.equal(host.calls.getHistory.length, 3) // 编号窗口：1–50、51–100、101–120
+  assert.equal(host.calls.getHistory.length, 6) // 读取视图换算楼层 3 次 + 整理读取剧情 3 次（1–50、51–100、101–120）
 
   host.publishTurn(121, '第四轮正文：掌柜补上缺失的一页。', 'v1', '询问缺页')
   host.setRunTask(submitRows([fields(2, { summary: '下一轮新增纪要' })]))

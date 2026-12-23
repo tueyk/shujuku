@@ -106,6 +106,7 @@ function fullView() {
     inventory: { ...base, rows: [{ item_name: '铜钥匙', quantity: 1, description: '旧档案室侧门钥匙', category: '关键物品' }] },
     quests: { ...base, rows: [{ quest_name: '核查仓库失窃案', quest_type: '主线任务', issuer: '老周', detail_desc: '查明去向', current_progress: '刚接手', time_limit: '3天', reward: '', penalty: '' }] },
     importantCharacters: { ...base, rows: [{ name: '林默', gender_age: '男/32', brief_intro: '城东诊所医师', appearance: '短发戴眼镜', key_items: '旧药箱', is_absent: '否', past_experience: '长期行医' }] },
+    floors: { 1: 1, 2: 2, 3: 3, 4: 4 }, currentFloor: 4, coveredFloor: 4,
   }
 }
 
@@ -246,7 +247,7 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
   tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
   text = textOf(tree)
   assert.ok(!text.includes('编辑全局数据表'))
-  assert.ok(text.includes('全局数据表（更新于轮次编号 4）'))
+  assert.ok(text.includes('全局数据表（第 4 楼更新）'))
 })
 
 function cardButton(tree, title, label) {
@@ -284,13 +285,13 @@ test('client.js Panel：七张非纪要表的手工编辑保存分别调用正�
     tree = harness.render(render)
   }
   const configs = [
-    { title: '全局数据表（更新于轮次编号 4）', editTitle: '编辑全局数据表', route: 'shujuku/update-global', check: args => args.patch.current_location === '城东·诊所' && args.patch.elapsed_time === '1小时30分' },
-    { title: '主角信息表（更新于轮次编号 4）', editTitle: '编辑主角信息表', route: 'shujuku/update-protagonist', check: args => args.patch.char_name === '沈砚' && args.patch.past_experience === '曾在旧档案室任职' },
-    { title: '选项表（更新于轮次编号 4）', editTitle: '编辑选项表', route: 'shujuku/update-options', check: args => args.patch.option_1 === '主角先去城东诊所' && args.patch.option_4 === '主角低声试探掌柜' },
-    { title: '主角技能表（更新于轮次编号 4）', editTitle: '编辑主角技能表', route: 'shujuku/update-skills', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].skill_name === '野外急救' && args.rows[0].skill_type === '主动' },
-    { title: '背包物品表（更新于轮次编号 4）', editTitle: '编辑背包物品表', route: 'shujuku/update-inventory', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].item_name === '铜钥匙' && args.rows[0].quantity === '1' },
-    { title: '任务与事件表（更新于轮次编号 4）', editTitle: '编辑任务与事件表', route: 'shujuku/update-quests', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].quest_name === '核查仓库失窃案' && args.rows[0].quest_type === '主线任务' && args.rows[0].current_progress === '刚接手' },
-    { title: '重要角色表（更新于轮次编号 4）', editTitle: '编辑重要角色表', route: 'shujuku/update-characters', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].name === '林默' && args.rows[0].is_absent === '否' && args.rows[0].key_items === '旧药箱' },
+    { title: '全局数据表（第 4 楼更新）', editTitle: '编辑全局数据表', route: 'shujuku/update-global', check: args => args.patch.current_location === '城东·诊所' && args.patch.elapsed_time === '1小时30分' },
+    { title: '主角信息表（第 4 楼更新）', editTitle: '编辑主角信息表', route: 'shujuku/update-protagonist', check: args => args.patch.char_name === '沈砚' && args.patch.past_experience === '曾在旧档案室任职' },
+    { title: '选项表（第 4 楼更新）', editTitle: '编辑选项表', route: 'shujuku/update-options', check: args => args.patch.option_1 === '主角先去城东诊所' && args.patch.option_4 === '主角低声试探掌柜' },
+    { title: '主角技能表（第 4 楼更新）', editTitle: '编辑主角技能表', route: 'shujuku/update-skills', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].skill_name === '野外急救' && args.rows[0].skill_type === '主动' },
+    { title: '背包物品表（第 4 楼更新）', editTitle: '编辑背包物品表', route: 'shujuku/update-inventory', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].item_name === '铜钥匙' && args.rows[0].quantity === '1' },
+    { title: '任务与事件表（第 4 楼更新）', editTitle: '编辑任务与事件表', route: 'shujuku/update-quests', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].quest_name === '核查仓库失窃案' && args.rows[0].quest_type === '主线任务' && args.rows[0].current_progress === '刚接手' },
+    { title: '重要角色表（第 4 楼更新）', editTitle: '编辑重要角色表', route: 'shujuku/update-characters', check: args => Array.isArray(args.rows) && args.rows.length === 1 && args.rows[0].name === '林默' && args.rows[0].is_absent === '否' && args.rows[0].key_items === '旧药箱' },
   ]
   const notices = ['全局数据已保存。', '主角信息已保存。', '选项已保存。', '主角技能已保存。', '背包物品已保存。', '任务与事件已保存。', '重要角色已保存。']
   for (let i = 0; i < configs.length; i += 1) {
@@ -479,7 +480,7 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
   assert.ok(text.includes('茶馆会面'))
 
   // 保存失败：提示错误、不显示成功提示、保留编辑界面并可取消
-  cardButton(tree, '全局数据表（更新于轮次编号 4）', '编辑').props.onClick()
+  cardButton(tree, '全局数据表（第 4 楼更新）', '编辑').props.onClick()
   tree = harness.render(render)
   await cardButton(tree, '编辑全局数据表', '保存').props.onClick()
   await settle()
@@ -489,9 +490,10 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
   assert.ok(text.includes('编辑全局数据表'))
   cardButton(tree, '编辑全局数据表', '取消').props.onClick()
   tree = harness.render(render)
-  assert.ok(textOf(tree).includes('全局数据表（更新于轮次编号 4）'))
-  assert.ok(textOf(tree).includes('当前轮次编号 4（可能不连续，不对应楼层数）'))
-  assert.ok(textOf(tree).includes('已整理至编号 4'))
+  assert.ok(textOf(tree).includes('全局数据表（第 4 楼更新）'))
+  assert.ok(textOf(tree).includes('当前第 4 楼'))
+  assert.ok(textOf(tree).includes('已整理至第 4 楼'))
+  assert.ok(!textOf(tree).includes('轮次编号'))
 
   // 删除失败：提示错误，原条目仍显示且可再次操作
   buttonByLabel(tree, '删除').props.onClick()
@@ -729,11 +731,12 @@ test('client.js Panel：代码计时全局表只保存地点与经过时间，�
   assert.ok(text.includes('计时基线'))
   assert.ok(text.includes('0407-10-20 15:40'))
   assert.ok(text.includes('时间记录'))
-  assert.ok(text.includes('轮次编号 2'))
+  assert.ok(text.includes('第 2 楼'))
+  assert.ok(!text.includes('轮次编号'))
   assert.ok(text.includes('男·0天'))
 
   // 编辑全局：当前时间与上轮时间只读，只提交地点与经过时间
-  cardButton(tree, '全局数据表（更新于轮次编号 3）', '编辑').props.onClick()
+  cardButton(tree, '全局数据表（第 3 楼更新）', '编辑').props.onClick()
   tree = harness.render(render)
   assert.ok(textOf(tree).includes('编辑全局数据表'))
   const labels = elementsOf(tree).filter(el => el.type === 'label' && textOf(el).includes('（代码计算，只读）'))
@@ -757,7 +760,7 @@ test('client.js Panel：代码计时全局表只保存地点与经过时间，�
   // 修改第 2 轮历史经过时间：保存并提示共更新多少条时间记录
   await buttonByLabel(tree, '修改时间').props.onClick()
   tree = harness.render(render)
-  const timeInput = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '轮次编号 2 的经过时间')
+  const timeInput = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '第 2 楼的经过时间')
   assert.ok(timeInput)
   timeInput.props.onChange({ target: { value: '1天' } })
   tree = harness.render(render)
@@ -765,7 +768,8 @@ test('client.js Panel：代码计时全局表只保存地点与经过时间，�
   await settle()
   const elapsedCall = calls.find(call => call.route === 'shujuku/update-elapsed')
   assert.deepEqual(elapsedCall.args, { gameId: 'g1', entryTurn: 2, elapsed_time: '1天' })
-  assert.ok(textOf(tree).includes('已修改轮次编号 2 的经过时间，共更新 2 条时间记录。'))
+  assert.ok(textOf(tree).includes('已修改第 2 楼的经过时间，共更新 2 条时间记录。'))
+  assert.ok(!textOf(tree).includes('轮次编号'))
   harness.unmount()
 })
 
@@ -815,7 +819,7 @@ test('client.js Panel：代码计时可校准当前时间或整体平移基线�
       tree = harness.render(render)
     }
   }
-  cardButton(tree, '全局数据表（更新于轮次编号 3）', '校准时间').props.onClick()
+  cardButton(tree, '全局数据表（第 3 楼更新）', '校准时间').props.onClick()
   tree = harness.render(render)
   assert.ok(textOf(tree).includes('校准基线（整体平移）'))
   const timeInput = elementsOf(tree).find(el => el.type === 'input' && el.props['aria-label'] === '校准时间')
@@ -839,7 +843,7 @@ test('client.js Panel：代码计时可校准当前时间或整体平移基线�
   assert.ok(confirmations[1].includes('只改最新记录'))
   assert.ok(textOf(tree).includes('当前时间已校准为 0407-10-23 18:00，共更新 1 条时间记录。'))
 
-  cardButton(tree, '全局数据表（更新于轮次编号 3）', '校准时间').props.onClick()
+  cardButton(tree, '全局数据表（第 3 楼更新）', '校准时间').props.onClick()
   tree = harness.render(render)
   elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '校准方式').props.onChange({ target: { value: 'baseline' } })
   tree = harness.render(render)
@@ -896,7 +900,7 @@ test('client.js Panel：主角与重要角色可切换/编辑年龄锚点，清�
     }
   }
 
-  cardButton(tree, '主角信息表（更新于轮次编号 4）', '编辑').props.onClick()
+  cardButton(tree, '主角信息表（第 4 楼更新）', '编辑').props.onClick()
   tree = harness.render(render)
   assert.ok(textOf(tree).includes('按出生时刻自动'))
   let anchorSelect = elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '年龄锚点方式')
@@ -925,7 +929,7 @@ test('client.js Panel：主角与重要角色可切换/编辑年龄锚点，清�
   assert.deepEqual(protagonistCall.args.patch.age_anchor, { kind: 'age', time: '0407-10-20 16:00', value: 5, unit: '个月', approximate: false })
   assert.equal(protagonistCall.args.patch.gender, '男')
 
-  cardButton(tree, '重要角色表（更新于轮次编号 4）', '编辑').props.onClick()
+  cardButton(tree, '重要角色表（第 4 楼更新）', '编辑').props.onClick()
   tree = harness.render(render)
   assert.ok(textOf(tree).includes('编辑重要角色表'))
   anchorSelect = elementsOf(tree).find(el => el.type === 'select' && el.props['aria-label'] === '年龄锚点方式')
@@ -1011,7 +1015,7 @@ test('client.js Panel：自动整理开启后定时刷新后台结果，编辑�
     assert.equal(longTimers.length, 2)
     assert.equal(longTimers[1].cancelled, false)
 
-    cardButton(tree, '全局数据表（更新于轮次编号 4）', '编辑').props.onClick()
+    cardButton(tree, '全局数据表（第 4 楼更新）', '编辑').props.onClick()
     tree = harness.render(render)
     assert.ok(textOf(tree).includes('编辑全局数据表'))
     assert.equal(longTimers[1].cancelled, true)
