@@ -2075,3 +2075,109 @@ test('八张表同轮共存：一次整理保存全部，再逐一手工维护�
   assert.equal(view.quests.rows.length, 1)
   assert.equal(view.importantCharacters.rows.length, 1)
 })
+
+test('八张表快照随当前剧情线与轮次版本可见：回退读第2轮，重生成v2独立，切回v1保留', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  const state2 = {
+    global: globalState(), protagonist: protagonist(), options: options(),
+    skills: [skills()[0]], inventory: [inventory()[0]], quests: [quests()[0]], characters: [characters()[0]],
+  }
+  const state3v1 = {
+    global: globalState({
+      current_location: '城东·诊所', cur_time: '0407-10-20 10:30',
+      prev_scene_time: '0407-10-20 09:00', elapsed_time: '1小时30分',
+    }),
+    protagonist: protagonist({ occupation: '档案馆顾问' }),
+    options: options({ option_1: 'v1 新选项' }),
+    skills: [skills()[1]],
+    inventory: [inventory()[1]],
+    quests: [{ ...quests()[1], current_progress: 'v1进度' }],
+    characters: [{ ...characters()[0], is_absent: '是' }],
+  }
+  const state3v2 = {
+    global: globalState({
+      current_location: '旧城区·旅馆', cur_time: '0407-10-20 12:00',
+      prev_scene_time: '0407-10-20 09:00', elapsed_time: '3小时',
+    }),
+    protagonist: protagonist({ occupation: '旅馆老板' }),
+    options: options({ option_1: 'v2 新选项' }),
+    skills: [],
+    inventory: [],
+    quests: [],
+    characters: [characters()[1]],
+  }
+  host.setRunTask(async input => {
+    const turn = host.state.turn
+    const version = host.versions.get(turn)
+    const state = turn === 2 ? state2 : version === 'v2' ? state3v2 : state3v1
+    const result = await input.tools[0].execute({
+      rows: [fields(turn, { summary: `第${turn}轮-${version}` })],
+      global_state: state.global,
+      protagonist: state.protagonist,
+      options: state.options,
+      protagonist_skills: state.skills,
+      inventory: state.inventory,
+      quests: state.quests,
+      important_characters: state.characters,
+    })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  await callHost(host, 'summarize', { gameId: GAME })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.options.option_1, 'v1 新选项')
+  assert.deepEqual(view.protagonistSkills.rows, [skills()[1]])
+  assert.deepEqual(view.inventory.rows, normalizeInventory([inventory()[1]]).rows)
+  assert.deepEqual(view.quests.rows, normalizeQuests([{ ...quests()[1], current_progress: 'v1进度' }]).rows)
+  assert.equal(view.importantCharacters.rows[0].is_absent, '是')
+
+  // 回退到第 2 轮：第 3 轮所有表的快照均不可见
+  host.state.turn = 2
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 2)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.turn, 2)
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  assert.equal(view.protagonist.turn, 2)
+  assert.equal(view.protagonist.occupation, '调查员')
+  assert.equal(view.options.turn, 2)
+  assert.equal(view.options.option_1, options().option_1)
+  assert.equal(view.protagonistSkills.turn, 2)
+  assert.deepEqual(view.protagonistSkills.rows, [skills()[0]])
+  assert.equal(view.inventory.turn, 2)
+  assert.deepEqual(view.inventory.rows, normalizeInventory([inventory()[0]]).rows)
+  assert.equal(view.quests.turn, 2)
+  assert.equal(view.quests.rows[0].quest_name, '核查仓库失窃案')
+  assert.equal(view.importantCharacters.turn, 2)
+  assert.equal(view.importantCharacters.rows[0].name, '林默')
+
+  // 第 3 轮重生成 v2：保存独立的新分支快照，不覆盖旧 v1
+  host.publishTurn(3, '第三轮正文（重生成）。', 'v2', '继续')
+  await callHost(host, 'summarize', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '旧城区·旅馆')
+  assert.equal(view.protagonist.occupation, '旅馆老板')
+  assert.equal(view.options.option_1, 'v2 新选项')
+  assert.deepEqual(view.protagonistSkills.rows, [])
+  assert.deepEqual(view.inventory.rows, [])
+  assert.deepEqual(view.quests.rows, [])
+  assert.equal(view.importantCharacters.rows[0].name, '周伯')
+  assert.equal(host.records.filter(record => record.turn === 3).length, 2)
+
+  // 切回旧 v1：仍是旧分支的第 3 轮快照与编号
+  host.versions.set(3, 'v1')
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '城东·诊所')
+  assert.equal(view.protagonist.occupation, '档案馆顾问')
+  assert.equal(view.options.option_1, 'v1 新选项')
+  assert.deepEqual(view.protagonistSkills.rows, [skills()[1]])
+  assert.deepEqual(view.inventory.rows, normalizeInventory([inventory()[1]]).rows)
+  assert.equal(view.quests.rows[0].current_progress, 'v1进度')
+  assert.equal(view.importantCharacters.rows[0].is_absent, '是')
+  assert.deepEqual(view.rows.map(item => item.summary), ['第2轮-v1', '第3轮-v1'])
+})
