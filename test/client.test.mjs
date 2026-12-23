@@ -40,6 +40,9 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('背包物品表'))
   assert.ok(source.includes('尚未生成背包物品'))
   assert.ok(source.includes('item.quantity'))
+  assert.ok(source.includes("call(ui, 'updateInventory'"))
+  assert.ok(source.includes('编辑背包物品表'))
+  assert.ok(source.includes('添加物品'))
 
   const React = {
     createElement() {},

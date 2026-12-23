@@ -232,7 +232,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateSkills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/delete', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/setAuto', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/updateGlobal', 'shujuku/updateInventory', 'shujuku/updateOptions', 'shujuku/updateProtagonist', 'shujuku/updateSkills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   const view = await callHost(host, 'read', { gameId: GAME })
@@ -1644,4 +1644,69 @@ test('背包物品表：整理时校验并保存完整列表，省略沿用上�
   assert.equal(view.inventory.turn, 4)
   assert.deepEqual(view.inventory.rows, [])
   assert.equal(host.records.find(record => record.turn === 2).data.tables.inventory.rows.length, 2)
+})
+
+test('手动编辑背包物品表：完整替换、保留同轮纪要与其它表、非法拒绝；无数据可新建', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute({
+      rows: [fields(2, { summary: '带背包的整理' })],
+      global_state: globalState(),
+      inventory: inventory(),
+    })
+    assert.equal(result.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  const nextRows = [
+    { item_name: '急救绷带', quantity: '5', description: '处理外伤的基础用品', category: '消耗品' },
+    { item_name: '干粮', quantity: 2, description: '', category: '消耗品' },
+  ]
+  assert.deepEqual(await callHost(host, 'updateInventory', { gameId: GAME, rows: nextRows }), { ok: true })
+  const expected = [
+    { item_name: '急救绷带', quantity: 5, description: '处理外伤的基础用品', category: '消耗品' },
+    { item_name: '干粮', quantity: 2, description: '', category: '消耗品' },
+  ]
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.inventory.turn, 2)
+  assert.deepEqual(view.inventory.rows, expected)
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+  const record = host.records.find(item => item.turn === 2)
+  assert.equal(record.data.kind, 'shujuku-data')
+  assert.equal(record.data.tables.chronicle.rows[0].summary, '带背包的整理')
+  assert.equal(record.data.tables.globalState.cur_time, '0407-10-20 09:00')
+  assert.deepEqual(record.data.tables.inventory.rows, expected)
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: [expected[0], { ...expected[1], item_name: '急救绷带' }] }), /物品名称不能重复/)
+  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: [{ item_name: '钥匙', quantity: 0 }] }), /数量必须是正整数/)
+  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: [{ item_name: '钥匙', quantity: '两把' }] }), /数量必须是正整数/)
+  await assert.rejects(callHost(host, 'updateInventory', { gameId: GAME, rows: null }), /修改内容无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.inventory.rows, expected)
+  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'inventory' && entry.level === 'info' && entry.message === '背包物品已保存'))
+  assert.ok(logs.some(entry => entry.stage === 'inventory' && entry.level === 'error' && entry.message === '保存背包物品失败'))
+
+  await callHost(host, 'reset', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.deepEqual(view.inventory.rows, expected)
+
+  const host2 = createFakeHost()
+  host2.addTurn('第二轮正文。', 'v1', '继续')
+  assert.deepEqual(await callHost(host2, 'updateInventory', { gameId: GAME, rows: [{ item_name: '铜钥匙', quantity: 1 }] }), { ok: true })
+  const view2 = await callHost(host2, 'read', { gameId: GAME })
+  assert.deepEqual(view2.rows, [])
+  assert.equal(view2.coveredThrough, 0)
+  assert.equal(view2.globalState, null)
+  assert.equal(view2.inventory.turn, 2)
+  assert.deepEqual(view2.inventory.rows, [{ item_name: '铜钥匙', quantity: 1, description: '', category: '' }])
+  assert.equal(host2.records[0].data.kind, 'shujuku-data')
+  assert.equal(host2.records[0].data.tables.chronicle, undefined)
+  assert.equal(host2.records[0].data.tables.inventory.rows.length, 1)
 })

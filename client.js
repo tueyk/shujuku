@@ -117,6 +117,7 @@ window.__ModuleLoader__.load({
       const [protagonistDraft, setProtagonistDraft] = React.useState(null)
       const [optionsDraft, setOptionsDraft] = React.useState(null)
       const [skillsDraft, setSkillsDraft] = React.useState(null)
+      const [inventoryDraft, setInventoryDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsOpen, setLogsOpen] = React.useState(false)
@@ -198,6 +199,7 @@ window.__ModuleLoader__.load({
         setProtagonistDraft(null)
         setOptionsDraft(null)
         setSkillsDraft(null)
+        setInventoryDraft(null)
         setNotice('')
         setError('')
         setView(null)
@@ -315,6 +317,16 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      const startInventoryEdit = () => {
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        setConfirmReset(false)
+        setDeletingCode(null)
+        setEditing('__inventory__')
+        setInventoryDraft(inventory ? inventory.rows.map(row => ({ ...row, quantity: String(row.quantity) })) : [])
+        setError('')
+        setNotice('')
+      }
+
       const cancelEdit = () => {
         if (saving) return
         setEditing(null)
@@ -323,6 +335,7 @@ window.__ModuleLoader__.load({
         setProtagonistDraft(null)
         setOptionsDraft(null)
         setSkillsDraft(null)
+        setInventoryDraft(null)
       }
 
       const saveEdit = async () => {
@@ -331,7 +344,8 @@ window.__ModuleLoader__.load({
         const editingProtagonist = editing === '__protagonist__'
         const editingOptions = editing === '__options__'
         const editingSkills = editing === '__skills__'
-        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : !draft) return
+        const editingInventory = editing === '__inventory__'
+        if (editingGlobal ? !globalDraft : editingProtagonist ? !protagonistDraft : editingOptions ? !optionsDraft : editingSkills ? !Array.isArray(skillsDraft) : editingInventory ? !Array.isArray(inventoryDraft) : !draft) return
         setSaving(true)
         setError('')
         setNotice('')
@@ -352,6 +366,16 @@ window.__ModuleLoader__.load({
                 effect_desc: row.effect_desc ?? '',
               })),
             })
+          } else if (editingInventory) {
+            await call(ui, 'updateInventory', {
+              gameId,
+              rows: inventoryDraft.map(row => ({
+                item_name: row.item_name ?? '',
+                quantity: row.quantity ?? '',
+                description: row.description ?? '',
+                category: row.category ?? '',
+              })),
+            })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
           }
@@ -362,7 +386,8 @@ window.__ModuleLoader__.load({
           setProtagonistDraft(null)
           setOptionsDraft(null)
           setSkillsDraft(null)
-          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : '已保存。')
+          setInventoryDraft(null)
+          setNotice(editingGlobal ? '全局数据已保存。' : editingProtagonist ? '主角信息已保存。' : editingOptions ? '选项已保存。' : editingSkills ? '主角技能已保存。' : editingInventory ? '背包物品已保存。' : '已保存。')
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -722,12 +747,51 @@ window.__ModuleLoader__.load({
           : null,
         view
           ? h('div', { className: 'sj-global' },
-              h('div', { className: 'sj-global-title' }, inventory ? `背包物品表（第 ${inventory.turn} 轮更新）` : '背包物品表'),
-              inventory && inventory.rows.length
-                ? h(React.Fragment, null, inventory.rows.map((item, index) => h(React.Fragment, { key: `${item.item_name}-${index}` },
-                    h('span', { className: 'sj-global-label' }, item.category || '物品'),
-                    h('span', { className: 'sj-global-value' }, `${item.item_name} ×${item.quantity}${item.description ? ` — ${item.description}` : ''}`))))
-                : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。'))
+              editing === '__inventory__' && Array.isArray(inventoryDraft)
+                ? h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title' }, '编辑背包物品表'),
+                    inventoryDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无物品，点「添加物品」新增。') : null,
+                    inventoryDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
+                      h('input', {
+                        className: 'sj-input', placeholder: '物品名称（必填）', value: row.item_name ?? '', disabled: saving,
+                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, item_name: event.target.value } : item)),
+                      }),
+                      h('input', {
+                        className: 'sj-input', placeholder: '数量（正整数）', value: row.quantity ?? '', disabled: saving,
+                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, quantity: event.target.value } : item)),
+                      }),
+                      h('input', {
+                        className: 'sj-input', placeholder: '描述/效果', value: row.description ?? '', disabled: saving,
+                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, description: event.target.value } : item)),
+                      }),
+                      h('input', {
+                        className: 'sj-input', placeholder: '类别', value: row.category ?? '', disabled: saving,
+                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, category: event.target.value } : item)),
+                      }),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                        onClick: () => setInventoryDraft(prev => prev.filter((_, i) => i !== index)),
+                      }, '移除'))),
+                    h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                        onClick: () => setInventoryDraft(prev => [...prev, { item_name: '', quantity: '1', description: '', category: '' }]),
+                      }, '添加物品'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
+                : h(React.Fragment, null,
+                    h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
+                      h('span', null, inventory ? `背包物品表（第 ${inventory.turn} 轮更新）` : '背包物品表'),
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                        onClick: startInventoryEdit,
+                      }, inventory ? '编辑' : '新建')),
+                    inventory && inventory.rows.length
+                      ? h(React.Fragment, null, inventory.rows.map((item, index) => h(React.Fragment, { key: `${item.item_name}-${index}` },
+                          h('span', { className: 'sj-global-label' }, item.category || '物品'),
+                          h('span', { className: 'sj-global-value' }, `${item.item_name} ×${item.quantity}${item.description ? ` — ${item.description}` : ''}`))))
+                      : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。')))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {
