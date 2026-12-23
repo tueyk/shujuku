@@ -454,3 +454,55 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
   assert.ok(calls.includes('shujuku/updateGlobal'))
   assert.ok(calls.includes('shujuku/delete'))
 })
+
+test('client.js Panel：角色索引离场/空简介格式，以及剪贴板不可用时三个复制入口的失败提示', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  view.importantCharacters.rows = [
+    { ...view.importantCharacters.rows[0], name: '老周', is_absent: '是', brief_intro: '' },
+    { ...view.importantCharacters.rows[0], name: '林默', is_absent: '否', brief_intro: '城东诊所医师' },
+  ]
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let copied = ''
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true, writable: true,
+      value: { clipboard: { async writeText(text) { copied = text } } },
+    })
+    await buttonByLabel(tree, '复制角色索引').props.onClick()
+    tree = harness.render(render)
+    assert.equal(copied, '- 老周（已离场）：（暂无介绍）\n- 林默：城东诊所医师')
+    assert.ok(textOf(tree).includes('角色索引已复制。'))
+
+    // 复制数据、复制角色索引、复制单条纪要：剪贴板不可用时均提示手动选择，不抛异常
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: {} })
+    for (const click of [
+      async () => buttonByLabel(tree, '复制数据').props.onClick(),
+      async () => buttonByLabel(tree, '复制角色索引').props.onClick(),
+      async () => buttonByLabel(tree, '复制').props.onClick(),
+    ]) {
+      await click()
+      tree = harness.render(render)
+      assert.ok(textOf(tree).includes('复制失败，请在面板中手动选择内容。'))
+    }
+    assert.ok(textOf(tree).includes('茶馆会面'))
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+  }
+})
