@@ -51,7 +51,7 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
         gameId,
         turn: state.turn,
         textVersion: state.turn > 0 ? versions.get(state.turn) ?? null : null,
-        greeting: false,
+        greeting: state.turn === 1,
         generating: state.generating,
         settling: state.settling,
         busy: state.busy || state.generating || state.settling,
@@ -168,6 +168,15 @@ async function callHost(host, route, args) {
   const handler = host.handlers.get(`shujuku/${route}`)
   assert.equal(typeof handler, 'function', `应注册 ${route}`)
   return await handler(args)
+}
+
+async function waitFor(predicate, message = '等待条件超时', timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail(message)
 }
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
@@ -729,7 +738,7 @@ test('自动整理设置：默认关闭，按局保存在整局数据，非法�
   assert.ok((await callHost(host, 'logs', { limit: 100 })).entries.some(entry => entry.stage === 'settings' && entry.level === 'error'))
 })
 
-test('自动整理：开启后回合结束触发，关闭后不调用模型，开场白通知忽略', async () => {
+test('自动整理：开启后补整理已有剧情并监听回合结束，关闭后不调用模型，开场白通知忽略', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文：推门进茶馆。', 'v1', '推门进去')
   let runCount = 0
@@ -737,7 +746,9 @@ test('自动整理：开启后回合结束触发，关闭后不调用模型，�
     runCount += 1
     const row = runCount === 1
       ? fields(2, { summary: '自动整理第一条' })
-      : fields(3, { summary: '自动整理第二条' })
+      : runCount === 2
+        ? fields(3, { summary: '自动整理第二条' })
+        : fields(4, { summary: '自动整理第三条' })
     const result = await input.tools[0].execute({ rows: [row] })
     assert.equal(result.ok, true)
     return { text: 'ok' }
@@ -748,18 +759,17 @@ test('自动整理：开启后回合结束触发，关闭后不调用模型，�
   assert.equal(host.calls.runTask.length, 0)
   assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).rows, [])
 
+  // 对局已有写完的非开场白剧情时，开启自动整理会立即补整理
   await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await waitFor(() => host.calls.runTask.length === 1 && host.records.length === 1, '开启自动整理应立即补整理已有未整理剧情')
   await host.triggerSettled({ turn: 1, textVersion: 'v1', greeting: true })
-  assert.equal(host.calls.runTask.length, 0)
-
-  await host.triggerSettled({ turn: 2, textVersion: 'v1' })
   assert.equal(host.calls.runTask.length, 1)
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
   assert.deepEqual(view.rows.map(item => item.summary), ['自动整理第一条'])
   assert.equal(view.coveredThrough, 2)
   let logs = (await callHost(host, 'logs', { limit: 100 })).entries
-  assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '回合已结束，安排自动整理'))
+  assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '开启自动整理后补整理现有剧情'))
   assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '自动整理完成' && entry.detail.includes('"added":1')))
 
   // 关闭后新回合不自动整理
@@ -770,14 +780,46 @@ test('自动整理：开启后回合结束触发，关闭后不调用模型，�
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.coveredThrough, 2)
 
-  // 再次开启后，下一次回合结束会补上待整理的新增轮次
+  // 再次开启后立即补上待整理的新增轮次
   await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
-  await host.triggerSettled({ turn: 3, textVersion: 'v1' })
-  assert.equal(host.calls.runTask.length, 2)
+  await waitFor(() => host.calls.runTask.length === 2 && host.records.length === 2, '再次开启应补整理待整理剧情')
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
   assert.deepEqual(view.rows.map(item => item.summary), ['自动整理第一条', '自动整理第二条'])
   assert.equal(view.coveredThrough, 3)
+
+  // 开启状态下新回合结束自动整理新增部分
+  host.addTurn('第四轮正文：掌柜补上账册缺页。', 'v1', '追问缺页')
+  await host.triggerSettled({ turn: 4, textVersion: 'v1' })
+  assert.equal(host.calls.runTask.length, 3)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002', 'AM0003'])
+  assert.deepEqual(view.rows.map(item => item.summary), ['自动整理第一条', '自动整理第二条', '自动整理第三条'])
+  assert.equal(view.coveredThrough, 4)
+  logs = (await callHost(host, 'logs', { limit: 100 })).entries
+  assert.ok(logs.some(entry => entry.stage === 'auto' && entry.message === '回合已结束，安排自动整理'))
+})
+
+test('开启自动整理：只有开场白或对局正在生成时不立即调用模型', async () => {
+  const host = createFakeHost()
+  host.setRunTask(submitRows([fields(2, { summary: '不应在开场白时调用' })]))
+  await callHost(host, 'setAuto', { gameId: GAME, enabled: true })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(host.calls.runTask.length, 0)
+  assert.deepEqual(host.records, [])
+
+  const busyHost = createFakeHost()
+  busyHost.addTurn('第二轮正文。', 'v1', '继续')
+  busyHost.state.generating = true
+  busyHost.setRunTask(submitRows([fields(2, { summary: '忙碌后的自动整理' })]))
+  await callHost(busyHost, 'setAuto', { gameId: GAME, enabled: true })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(busyHost.calls.runTask.length, 0)
+  busyHost.state.generating = false
+  await busyHost.triggerSettled({ turn: 2, textVersion: 'v1' })
+  assert.equal(busyHost.calls.runTask.length, 1)
+  const view = await callHost(busyHost, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
 })
 
 test('自动整理排队：当前整理进行中又有新回合结束，完成当前后继续整理新增轮次', async () => {
