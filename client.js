@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
 .sj-global-title { grid-column: 1 / -1; margin-bottom: 2px; font-size: 12px; font-weight: 600; }
 .sj-global-label { color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
 .sj-global-value { word-break: break-word; }
+.sj-global-empty { grid-column: 1 / -1; color: var(--sj-muted); font-size: 11px; }
 .sj-empty { padding: 18px 8px; text-align: center; color: var(--sj-muted); font-size: 12px; }
 .sj-list { display: flex; flex-direction: column; gap: 9px; }
 .sj-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
@@ -245,16 +246,18 @@ window.__ModuleLoader__.load({
       }
 
       const startGlobalEdit = () => {
-        if (!gameId || !globalState || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
+        if (!gameId || summarizing || saving || resetting || deleting || confirmReset || deletingCode || editing) return
         setConfirmReset(false)
         setDeletingCode(null)
         setEditing('__global__')
-        setGlobalDraft({
-          current_location: globalState.current_location,
-          cur_time: globalState.cur_time,
-          prev_scene_time: globalState.prev_scene_time || '',
-          elapsed_time: globalState.elapsed_time,
-        })
+        setGlobalDraft(globalState
+          ? {
+              current_location: globalState.current_location,
+              cur_time: globalState.cur_time,
+              prev_scene_time: globalState.prev_scene_time || '',
+              elapsed_time: globalState.elapsed_time,
+            }
+          : { current_location: '', cur_time: '', prev_scene_time: '', elapsed_time: '0分' })
         setError('')
         setNotice('')
       }
@@ -477,7 +480,7 @@ window.__ModuleLoader__.load({
             }, summarizing ? '正在整理…' : '整理纪要'))),
         error ? h('div', { className: 'sj-box sj-error' }, error) : null,
         notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
-        globalState
+        view
           ? h('div', { className: 'sj-global' },
               editing === '__global__' && globalDraft
                 ? h(React.Fragment, null,
@@ -491,20 +494,23 @@ window.__ModuleLoader__.load({
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, `全局数据表（第 ${globalState.turn} 轮更新）`),
+                      h('span', null, globalState ? `全局数据表（第 ${globalState.turn} 轮更新）` : '全局数据表'),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
                         onClick: startGlobalEdit,
-                      }, '编辑')),
-                    h('span', { className: 'sj-global-label' }, '当前地点'),
-                    h('span', { className: 'sj-global-value' }, globalState.current_location),
-                    h('span', { className: 'sj-global-label' }, '当前时间'),
-                    h('span', { className: 'sj-global-value' }, globalState.cur_time),
-                    h('span', { className: 'sj-global-label' }, '上轮场景时间'),
-                    h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
-                    h('span', { className: 'sj-global-label' }, '经过的时间'),
-                    h('span', { className: 'sj-global-value' }, globalState.elapsed_time)))
+                      }, globalState ? '编辑' : '新建')),
+                    globalState
+                      ? h(React.Fragment, null,
+                          h('span', { className: 'sj-global-label' }, '当前地点'),
+                          h('span', { className: 'sj-global-value' }, globalState.current_location),
+                          h('span', { className: 'sj-global-label' }, '当前时间'),
+                          h('span', { className: 'sj-global-value' }, globalState.cur_time),
+                          h('span', { className: 'sj-global-label' }, '上轮场景时间'),
+                          h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
+                          h('span', { className: 'sj-global-label' }, '经过的时间'),
+                          h('span', { className: 'sj-global-value' }, globalState.elapsed_time))
+                      : h('div', { className: 'sj-global-empty' }, '尚未生成全局数据，可点「新建」手工填写。')))
           : null,
         h('label', { className: 'sj-auto' },
           h('input', {

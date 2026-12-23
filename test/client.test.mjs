@@ -22,6 +22,7 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('globalState.elapsed_time'))
   assert.ok(source.includes("call(ui, 'updateGlobal', { gameId, patch: { ...globalDraft } })"))
   assert.ok(source.includes('编辑全局数据表'))
+  assert.ok(source.includes('尚未生成全局数据'))
 
   const React = {
     createElement() {},
