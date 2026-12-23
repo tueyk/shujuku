@@ -115,6 +115,13 @@ function createFakeHost({ turnDataPage = true, runTaskImpl } = {}) {
       state.turn = turn
       return turn
     },
+    publishTurn(turn, text, version = 'v1', input = '') {
+      if (!Number.isSafeInteger(turn) || turn < 1) throw new Error('bad turn')
+      turns.set(turn, { input, text })
+      versions.set(turn, version)
+      state.turn = turn
+      return turn
+    },
     dispose() { for (const fn of effectCleanups) fn() },
   }
 }
@@ -187,7 +194,7 @@ test('手动整理：只整理新增剧情，按轮增量保存并顺序分配�
   assert.deepEqual(host.records[1].data.rows.map(r => r.code_index), ['AM0002'])
   assert.ok(inputs.length === 1) // 本地 inputs 只收了第一次；核对第二次通过 calls.runTask
   const secondInput = host.calls.runTask[1]
-  assert.ok(secondInput.prompt.includes('本次新增剧情（第 3 至第 4 轮）'))
+  assert.ok(secondInput.prompt.includes('本次新增剧情（起始第 3 轮，结束第 4 轮'))
   assert.ok(secondInput.prompt.includes('第 3 轮') && secondInput.prompt.includes('第 4 轮'))
   assert.ok(!secondInput.prompt.includes('开场白：故事开始。'))
   assert.ok(secondInput.prompt.includes('[AM0001]'))
@@ -398,7 +405,7 @@ test('重置本局纪要：清空当前剧情线纪要和进度，随后可从�
   })
   const again = await callHost(host, 'summarize', { gameId: GAME })
   assert.deepEqual(again, { ok: true, added: 1, throughTurn: 2 })
-  assert.ok(runInputs[0].prompt.includes('本次新增剧情（第 1 至第 2 轮）'))
+  assert.ok(runInputs[0].prompt.includes('本次新增剧情（起始第 1 轮，结束第 2 轮'))
   assert.ok(runInputs[0].prompt.includes('现有纪要为空'))
   view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
@@ -444,7 +451,7 @@ test('重置多轮纪要：清空全部按轮记录中的纪要并忽略旧清�
   })
   const again = await callHost(host, 'summarize', { gameId: GAME })
   assert.deepEqual(again, { ok: true, added: 1, throughTurn: 4 })
-  assert.ok(runInputs[0].prompt.includes('本次新增剧情（第 1 至第 4 轮）'))
+  assert.ok(runInputs[0].prompt.includes('本次新增剧情（起始第 1 轮，结束第 4 轮'))
   assert.equal(host.records.length, 2)
   assert.equal(host.records[0].data.throughTurn, 0)
   assert.equal(host.records[1].turn, 4)
@@ -515,4 +522,59 @@ test('调试日志：记录整理、模型、工具、保存、注入与编辑�
   const limited = await callHost(host, 'logs', { limit: 2 })
   assert.equal(limited.entries.length, 2)
   assert.deepEqual(limited.entries.map(entry => entry.seq), result.entries.slice(-2).map(entry => entry.seq))
+})
+
+test('不连续轮次编号：按当前可见的第 1、2、120 轮整理，下一段与重置后都不断档', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆会面。', 'v1', '推门进去')
+  host.publishTurn(120, '第三轮正文：旧账册出现缺页。', 'v1', '翻看账册')
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.turn, 120)
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+
+  host.setRunTask(submitRows([fields(1, { summary: '不连续轮次整理' })]))
+  const first = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(first, { ok: true, added: 1, throughTurn: 120 })
+  const firstInput = host.calls.runTask[0]
+  assert.equal(firstInput.turn, 120)
+  assert.ok(firstInput.prompt.includes('本次新增剧情（起始第 1 轮，结束第 120 轮'))
+  assert.ok(firstInput.prompt.includes('【第 1 轮】'))
+  assert.ok(firstInput.prompt.includes('【第 2 轮】'))
+  assert.ok(firstInput.prompt.includes('【第 120 轮】'))
+  assert.ok(!firstInput.prompt.includes('【第 3 轮】'))
+  assert.equal(host.records.length, 1)
+  assert.equal(host.records[0].turn, 120)
+  assert.equal(host.records[0].data.throughTurn, 120)
+  assert.deepEqual(host.records[0].data.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(host.calls.getHistory.length, 3) // 编号窗口：1–50、51–100、101–120
+
+  host.publishTurn(121, '第四轮正文：掌柜补上缺失的一页。', 'v1', '询问缺页')
+  host.setRunTask(submitRows([fields(2, { summary: '下一轮新增纪要' })]))
+  const second = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(second, { ok: true, added: 1, throughTurn: 121 })
+  const secondInput = host.calls.runTask[1]
+  assert.ok(secondInput.prompt.includes('本次新增剧情（起始第 121 轮，结束第 121 轮'))
+  assert.ok(secondInput.prompt.includes('【第 121 轮】'))
+  assert.ok(!secondInput.prompt.includes('【第 120 轮】'))
+  let current = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(current.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
+  assert.equal(current.coveredThrough, 121)
+
+  const reset = await callHost(host, 'reset', { gameId: GAME })
+  assert.deepEqual(reset, { ok: true, cleared: 2, clearedRows: 2 })
+  current = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(current.rows, [])
+  assert.equal(current.coveredThrough, 0)
+
+  host.setRunTask(submitRows([fields(1, { summary: '重置后不连续轮次整理' })]))
+  const third = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(third, { ok: true, added: 1, throughTurn: 121 })
+  const thirdInput = host.calls.runTask[2]
+  for (const label of ['【第 1 轮】', '【第 2 轮】', '【第 120 轮】', '【第 121 轮】']) {
+    assert.ok(thirdInput.prompt.includes(label), `重置后应包含 ${label}`)
+  }
+  current = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(current.rows.map(item => item.code_index), ['AM0001'])
+  assert.equal(current.coveredThrough, 121)
 })
