@@ -222,3 +222,35 @@ test('分段：每段不超过 8000 字，拆表时重复表头且全部行保�
   assert.ok(packed.every(chunk => chunk.length <= 8000))
   assert.ok(packed[1].includes('（其余内容超过单轮注入上限，未列出的文本共 5000 字。）'))
 })
+
+test('超长大总结按安全边界拆成多段，每段不超过宿主 8000 字上限且内容不丢、表头重复', () => {
+  for (const size of [8001, 20000, 63000]) {
+    const chunks = buildInjectionChunks({
+      snapshot: {
+        chronicle: { rows: [] },
+        bigSummaries: [{ row_id: 1, summary_text: '长'.repeat(size) }],
+      },
+    })
+    assert.ok(chunks.length > 1, `${size} 字应拆成多段`)
+    assert.ok(chunks.length <= MAX_INJECTION_SECTIONS)
+    assert.ok(chunks.every(chunk => chunk.length <= MAX_INJECTION_CHARS), `${size} 字每段不得超过 8000`)
+    assert.ok(chunks[0].startsWith('<大总结>'))
+    assert.ok(chunks[chunks.length - 1].endsWith('</大总结>'))
+    assert.ok(chunks.every(chunk => chunk.includes('| 总结 |\n|---|')))
+    const joined = chunks.join('')
+    assert.equal((joined.match(/长/g) || []).length, size)
+  }
+
+  // 竖线与换行会转义膨胀，拆分按转义后的渲染长度计算，仍须满足单段上限且不丢原字符。
+  const tricky = ('甲|乙\n').repeat(3000)
+  const trickyChunks = buildInjectionChunks({
+    snapshot: { chronicle: { rows: [] }, bigSummaries: [{ row_id: 1, summary_text: tricky }] },
+  })
+  assert.ok(trickyChunks.length > 1)
+  assert.ok(trickyChunks.every(chunk => chunk.length <= MAX_INJECTION_CHARS))
+  const trickyText = trickyChunks.join('')
+  assert.equal((trickyText.match(/甲/g) || []).length, 3000)
+  assert.equal((trickyText.match(/乙/g) || []).length, 3000)
+  assert.equal((trickyText.match(/\\\|/g) || []).length, 3000)
+  assert.equal((trickyText.match(/<br>/g) || []).length, 3000)
+})

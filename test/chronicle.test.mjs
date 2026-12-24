@@ -202,7 +202,7 @@ test('注入文本：最近窗口 15 条、按时间顺序、不超 8000 字', (
   assert.ok(longText.includes(`另有 ${15 - selectedCount} 条更早的纪要未列出`))
 })
 
-test('整理工单提示词包含字段规则、已有末尾纪要与新增剧情', () => {
+test('整理工单提示词包含字段规则、完整已有可见纪要与新增剧情', () => {
   const rows = [row('AM0001'), row('AM0002'), row('AM0003'), row('AM0004')]
   const prompt = buildSummaryPrompt({
     rows,
@@ -225,10 +225,24 @@ test('整理工单提示词包含字段规则、已有末尾纪要与新增剧�
   assert.ok(prompt.includes('编号可能不连续'))
   assert.ok(prompt.includes('推开茶馆的门'))
   assert.ok(prompt.includes('旧账册'))
+  assert.ok(prompt.includes('已有可见纪要（完整列表'))
+  assert.ok(prompt.includes('[AM0001]'))
   assert.ok(prompt.includes('[AM0002]'))
   assert.ok(prompt.includes('[AM0004]'))
-  assert.ok(!prompt.includes('[AM0001]'))
+  assert.ok(prompt.indexOf('[AM0001]') < prompt.indexOf('[AM0002]'))
   assert.ok(prompt.indexOf('[AM0002]') < prompt.indexOf('[AM0004]'))
+  assert.ok(prompt.includes('纪要正文：'))
+  // 大总结阈值不裁剪可见纪要提示：四条都对模型可见，才能完整归纳。
+  const fullPrompt = buildSummaryPrompt({
+    rows,
+    recentChronicleRows: 2,
+    storyTurns: [{ turn: 7, input: '继续', text: '正文' }],
+    fromTurn: 7,
+    toTurn: 7,
+  })
+  for (const marker of ['[AM0001]', '[AM0002]', '[AM0003]', '[AM0004]']) {
+    assert.ok(fullPrompt.includes(marker), `完整可见纪要应包含 ${marker}`)
+  }
   assert.ok(prompt.includes('全局数据表'))
   assert.ok(prompt.includes('尚未建立全局状态'))
   assert.ok(prompt.includes('global_state'))
@@ -311,4 +325,30 @@ test('64 KB 测算：单条 480 字增量远低于上限，整表快照累计后
   // 45 条 × 480 字的整表快照会超过 64 KB；所以首版按轮只存本次新增，而不是每轮存整表。
   assert.ok(recordByteLength(fullSnapshot) > MAX_TURN_RECORD_BYTES, `45-row snapshot is ${recordByteLength(fullSnapshot)} bytes`)
   assert.throws(() => buildDeltaRecord({ existingRows: [], newRows: fortyFiveRows.map(({ code_index, ...rest }) => rest), throughTurn: 45 }), /64 KB/)
+})
+
+test('大总结提示词提供全部整理前可见纪要，不受阈值或最后三条限制，且不丢更早正文', () => {
+  const rows = [1, 2, 3, 4].map(index => row(`AM000${index}`, {
+    summary: `独有概览${index}`,
+    chronicle_text: `独有正文${index}`.padEnd(240, '甲'),
+  }))
+  const prompt = buildSummaryPrompt({
+    rows,
+    recentChronicleRows: 2,
+    bigSummaries: [{ row_id: 1, summary_text: '旧总结原文' }],
+    storyTurns: [{ turn: 5, input: '继续', text: '本轮正文' }],
+    fromTurn: 5,
+    toTurn: 5,
+  })
+  assert.ok(prompt.includes('已有可见纪要（完整列表'))
+  let cursor = -1
+  for (let index = 1; index <= 4; index += 1) {
+    const marker = `[AM000${index}]`
+    const position = prompt.indexOf(marker, cursor + 1)
+    assert.ok(position > cursor, `应按时间顺序包含 ${marker}`)
+    cursor = position
+    assert.ok(prompt.includes(`独有概览${index}`))
+    assert.ok(prompt.includes(`独有正文${index}`))
+  }
+  assert.ok(prompt.includes('旧总结原文'))
 })

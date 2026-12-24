@@ -240,6 +240,29 @@ window.__ModuleLoader__.load({
         }
       }, [ui])
 
+      const syncHostGate = React.useCallback(async () => {
+        let status = null
+        try {
+          status = await call(ui, 'host-status')
+        } catch {
+          // 旧宿主或测试壳未提供本路由时保持原有读取；服务端仍会按运行门控拒绝操作。
+        }
+        if (status && status.allowed === false) {
+          const next = {
+            allowed: false,
+            reason: typeof status.reason === 'string' ? status.reason : '当前不满足运行条件。',
+          }
+          if (mountedRef.current) {
+            setHostGate(prev => (prev?.allowed === next.allowed && prev?.reason === next.reason ? prev : next))
+          }
+          return false
+        }
+        if (mountedRef.current) {
+          setHostGate(prev => (prev?.allowed === true && prev?.reason === '' ? prev : { allowed: true, reason: '' }))
+        }
+        return true
+      }, [ui])
+
       const load = React.useCallback(async (options = {}) => {
         const silent = options.silent === true
         if (!gameId) {
@@ -256,15 +279,16 @@ window.__ModuleLoader__.load({
           setView(next)
           setError('')
         } catch (err) {
-          if (mountedRef.current) {
+          const allowed = await syncHostGate()
+          if (mountedRef.current && allowed) {
             setError(messageOf(err))
             setLogsOpen(true)
           }
-          loadLogs()
+          if (allowed) loadLogs()
         } finally {
           if (mountedRef.current) setLoading(false)
         }
-      }, [ui, gameId, loadLogs])
+      }, [ui, gameId, loadLogs, syncHostGate])
 
       React.useEffect(() => {
         setEditing(null)
@@ -303,19 +327,12 @@ window.__ModuleLoader__.load({
         setBackfillBusy(false)
         let cancelled = false
         const init = async () => {
-          let status = null
-          try {
-            status = await call(ui, 'host-status')
-          } catch {
-            // 旧宿主没有本路由时继续原有读取；服务端仍会按运行门控拒绝操作。
-          }
+          const allowed = await syncHostGate()
           if (cancelled) return
-          if (status && status.allowed === false) {
-            setHostGate({ allowed: false, reason: typeof status.reason === 'string' ? status.reason : '当前不满足运行条件。' })
+          if (!allowed) {
             setLoading(false)
             return
           }
-          setHostGate({ allowed: true, reason: '' })
           load()
           loadSettings()
           loadInjectionSettings()
@@ -323,7 +340,7 @@ window.__ModuleLoader__.load({
         }
         void init()
         return () => { cancelled = true }
-      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, ui])
+      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, syncHostGate])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const hiddenRowIds = Array.isArray(view?.hiddenRowIds) ? view.hiddenRowIds : []
@@ -340,7 +357,7 @@ window.__ModuleLoader__.load({
       const characters = view?.importantCharacters ?? null
       const timeHistory = Array.isArray(view?.timeHistory) ? view.timeHistory : []
       const globalManaged = globalState?.time_mode === 'managed'
-      const hasProgress = rows.length > 0 || coveredThrough > 0
+      const hasProgress = rows.length > 0 || coveredThrough > 0 || bigSummaries.length > 0 || hiddenRowIds.length > 0
       const hasDatabase = hasProgress || Boolean(globalState) || Boolean(protagonist) || Boolean(options)
         || Boolean(skills) || Boolean(inventory) || Boolean(quests) || Boolean(characters) || timeHistory.length > 0
       const floors = view?.floors && typeof view.floors === 'object' && !Array.isArray(view.floors) ? view.floors : {}
@@ -1012,6 +1029,23 @@ window.__ModuleLoader__.load({
         loadClassicSettings()
       }
 
+      const retryHostGate = async () => {
+        if (loading) return
+        setLoading(true)
+        const allowed = await syncHostGate()
+        if (!allowed) {
+          if (mountedRef.current) setLoading(false)
+          return
+        }
+        setError('')
+        setNotice('')
+        load()
+        loadSettings()
+        loadInjectionSettings()
+        loadClassicSettings()
+        if (logsOpen) loadLogs()
+      }
+
       const toggleLogs = () => {
         const next = !logsOpen
         setLogsOpen(next)
@@ -1288,7 +1322,12 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'sj-panel' },
           h('style', null, CSS),
           h('div', { className: 'sj-title' }, '数据库'),
-          h('div', { className: 'sj-box sj-error' }, hostGate.reason || '当前不满足运行条件，本插件不运行。'))
+          h('div', { className: 'sj-box sj-error' }, hostGate.reason || '当前不满足运行条件，本插件不运行。'),
+          h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: loading,
+              onClick: retryHostGate,
+            }, loading ? '正在检查…' : '重新检查')))
       }
 
       return h('div', { className: 'sj-panel' },

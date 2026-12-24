@@ -8,14 +8,16 @@ import {
   bigSummaryRowsFromHost,
   buildClassicBackfillPrompt,
   classicMemoryFromHost,
-  classicReadyFromGameData,
+  classicModeInitializedFromHost,
   createBigSummaryDelta,
+  createClassicModeState,
   createClassicState,
   createClearedBigSummaryDelta,
   hiddenRowIdsFromHost,
   hiddenRowsAfterBigSummary,
   nextBigSummaryRowId,
   normalizeBigSummaryDelta,
+  normalizeClassicMode,
   normalizeClassicSettings,
   normalizeHiddenRowIds,
   parseClassicBigSummaryResponse,
@@ -103,8 +105,18 @@ test('隐藏状态：只隐藏写入前已可见的旧纪要，新写入同行�
   const memory = classicMemoryFromHost(records.slice(0, 2), rows)
   assert.deepEqual(memory.visibleRows.map(item => item.code_index), ['AM0003'])
   assert.deepEqual(memory.bigSummaries, [])
-  assert.equal(classicReadyFromGameData({ classicMemoryEpoch: 1 }), true)
-  assert.equal(classicReadyFromGameData({}), false)
+  assert.equal(memory.initialized, false)
+  const modeRecords = [
+    hostRecord(2, { classicMode: createClassicModeState() }),
+    hostRecord(4, { classicMode: createClassicModeState() }),
+  ]
+  assert.equal(classicModeInitializedFromHost(modeRecords), true)
+  assert.equal(classicModeInitializedFromHost(modeRecords.slice(1)), true)
+  assert.equal(classicModeInitializedFromHost([]), false)
+  assert.equal(classicMemoryFromHost(modeRecords, rows).initialized, true)
+  assert.equal(classicMemoryFromHost(records.slice(0, 2), rows).initialized, false)
+  assert.deepEqual(normalizeClassicMode({ version: 1, kind: 'classic-mode', initialized: true }), createClassicModeState())
+  assert.throws(() => normalizeClassicMode({ version: 1, kind: 'classic-mode', initialized: false }), /标记无效/)
 
   const resetHostRecord = hostRecord(2, { classicSummary: createClearedBigSummaryDelta(), classicState: createClassicState([]) })
   const afterReset = classicMemoryFromHost([resetHostRecord], rows)

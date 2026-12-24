@@ -1400,3 +1400,52 @@ test('client.js Panel：导出 JSON v2 带大总结与隐藏状态，导入 v2 �
     harness.unmount()
   }
 })
+
+test('client.js Panel：宿主压缩模式在打开期间变化，刷新后切到阻塞视图，恢复后重新检查可重新加载', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  const gateReason = 'DSH Tavern 的剧情前台压缩模式不是「关闭」，本插件不运行。请先把前台压缩设为关闭。'
+  let allowed = true
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args })
+      if (route === 'shujuku/host-status') return allowed ? { allowed: true, reason: '' } : { allowed: false, reason: gateReason }
+      if (!allowed) throw new Error(gateReason)
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  const settle = async count => {
+    for (let i = 0; i < count; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+  let tree = harness.render(render)
+  await settle(8)
+  assert.ok(textOf(tree).includes('茶馆会面'))
+  assert.ok(!textOf(tree).includes(gateReason))
+
+  allowed = false
+  await buttonByLabel(tree, '刷新').props.onClick()
+  await settle(6)
+  assert.ok(textOf(tree).includes(gateReason))
+  assert.ok(textOf(tree).includes('重新检查'))
+  assert.ok(!textOf(tree).includes('茶馆会面'))
+
+  allowed = true
+  await buttonByLabel(tree, '重新检查').props.onClick()
+  await settle(8)
+  assert.ok(textOf(tree).includes('茶馆会面'))
+  assert.ok(textOf(tree).includes('全局数据表'))
+  assert.ok(!textOf(tree).includes(gateReason))
+  assert.ok(calls.filter(call => call.route === 'shujuku/read').length >= 2)
+  harness.unmount()
+})

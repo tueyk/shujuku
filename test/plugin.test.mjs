@@ -3090,11 +3090,11 @@ test('数据注入设置边界：纪要表不可关、非法参数拒绝；未�
   const unsupported = createFakeHost({ pluginData: false })
   unsupported.addTurn('第二轮正文。', 'v1', '继续')
   unsupported.setRunTask(submitRows([fields(2, { summary: '无插件数据接口' })]))
-  await callHost(unsupported, 'summarize', { gameId: GAME })
+  await assert.rejects(callHost(unsupported, 'summarize', { gameId: GAME }), /未开放全局插件数据读取/)
   const unavailable = await callHost(unsupported, 'injection-settings', { gameId: GAME })
   assert.equal(unavailable.available, false)
   assert.match(unavailable.reason, /不支持按人物卡保存设置/)
-  assert.ok((await unsupported.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' })).includes('# 主角信息表'))
+  assert.equal(await unsupported.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' }), '')
   await assert.rejects(callHost(unsupported, 'set-injection', { gameId: GAME, table: 'options', enabled: false }), /不支持按人物卡保存注入设置/)
 
   // 读取插件数据异常时注入退回全部开启，不影响正文
@@ -3401,9 +3401,9 @@ test('首次旧数据溢出：面板读取提示需确认，分块补总结后�
   assert.equal(host.records.length, 4)
 
   // 模拟旧版数据：没有迁移标记、没有任何大总结与隐藏状态，随后窗口降为 2。
-  const gameData = host.gameDataMap.get(GAME)
-  delete gameData.classicMemoryEpoch
-  host.gameDataMap.set(GAME, gameData)
+  for (const record of host.records) {
+    if (record.data?.tables) delete record.data.tables.classicMode
+  }
   await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2 } })
   let view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.rows.length, 5)
@@ -3436,7 +3436,7 @@ test('首次旧数据溢出：面板读取提示需确认，分块补总结后�
   assert.ok(injected.includes('补总结一：前三轮旧纪要归档。'))
   assert.ok(injected.includes('第4条记') && injected.includes('第5条记'))
   assert.ok(!injected.includes('第1条记') && !injected.includes('第2条记') && !injected.includes('第3条记'))
-  assert.equal(host.gameDataMap.get(GAME).classicMemoryEpoch, 1)
+  assert.equal(host.records.find(record => record.turn === 5).data.tables.classicMode.initialized, true)
 
   // 迁移后正常整理可继续追加，行号接续，不重跑补总结。
   host.addTurn('第六轮正文。', 'v1', '继续')
@@ -3515,4 +3515,133 @@ test('导出导入 v2：带大总结与隐藏状态并覆盖旧经典状态，�
   assert.equal(host.calls.saveTurnData.length, savesBefore)
   view = await callHost(host, 'read', { gameId: GAME })
   assert.equal(view.bigSummaries[0].row_id, 5)
+})
+
+test('重置纪要覆盖没有纪要表的经典状态记录：补总结落在无纪要轮次后仍能清空并重新整理', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2, historyRounds: 2 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(1), fields(2), fields(3), fields(4)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  // 去掉新局标记模拟旧数据；推进到第 5 轮，补总结会写在没有 chronicle 表的第 5 轮记录上。
+  for (const record of host.records) {
+    if (record.data?.tables) delete record.data.tables.classicMode
+  }
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.addTurn('第五轮正文。', 'v1', '继续')
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.classicMigration?.needed, true)
+  host.setRunTask(async () => ({ text: '补总结落在第五轮记录。' }))
+  assert.deepEqual(await callHost(host, 'classic-backfill', { gameId: GAME }), {
+    ok: true, generated: 1, hiddenRows: 2, batches: 1,
+  })
+  const classicOnly = host.records.find(record => record.turn === 5)
+  assert.equal(classicOnly.data.tables.chronicle, undefined)
+  assert.equal(classicOnly.data.tables.classicSummary.additions[0].summary_text, '补总结落在第五轮记录。')
+  assert.deepEqual(classicOnly.data.tables.classicState.hiddenRowIds, ['AM0001', 'AM0002'])
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.bigSummaries, [{ row_id: 1, summary_text: '补总结落在第五轮记录。' }])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002'])
+
+  assert.deepEqual(await callHost(host, 'reset', { gameId: GAME }), { ok: true, cleared: 1, clearedRows: 4 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.equal(view.coveredThrough, 0)
+  assert.deepEqual(view.bigSummaries, [])
+  assert.deepEqual(view.hiddenRowIds, [])
+  const clearedClassic = host.records.find(record => record.turn === 5).data.tables
+  assert.equal(clearedClassic.classicSummary.cleared, true)
+  assert.deepEqual(clearedClassic.classicSummary.additions, [])
+  assert.deepEqual(clearedClassic.classicState.hiddenRowIds, [])
+  assert.equal(clearedClassic.chronicle, undefined)
+
+  // 重置后重新从第 1 轮整理，沿用 AM0001/AM0002 的新纪要不能被旧隐藏状态吞掉。
+  host.addTurn('第六轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(6), fields(6, { summary: '重整理第二条' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(row => row.code_index), ['AM0001', 'AM0002'])
+  assert.deepEqual(view.hiddenRowIds, [])
+  assert.deepEqual(view.bigSummaries, [])
+  const text = await host.turnSectionDef.text({ gameId: GAME, turn: 7 })
+  assert.ok(text.includes('第6条记'))
+  assert.ok(text.includes('重整理第二条'))
+})
+
+test('迁移标记不提前写入：旧数据临时放大窗口整理后降回仍提示；标记随当前可见线回退消失', async () => {
+  // 旧数据（无标记）先把窗口调到 4，整理新增后不写初始化标记；再降到 2 仍会提示补总结。
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 4 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(1), fields(2), fields(3)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.equal(host.records.find(record => record.turn === 2).data.tables.classicMode.initialized, true)
+  for (const record of host.records) {
+    if (record.data?.tables) delete record.data.tables.classicMode
+  }
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.equal(host.records.find(record => record.turn === 3).data.tables?.classicMode, undefined)
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2 } })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.classicMigration, { needed: true, overflowRows: 2, batches: 1, recentChronicleRows: 2 })
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /需先在面板确认补全大总结/)
+
+  // 回退到补总结记录之前：按当前可见线与版本聚合，标记/大总结/隐藏都不再生效，重新提示。
+  const rollback = createFakeHost()
+  await callHost(rollback, 'set-classic-settings', { patch: { recentChronicleRows: 2 } })
+  rollback.addTurn('第二轮正文。', 'v1', '继续')
+  rollback.setRunTask(submitRows([fields(1), fields(2), fields(3)]))
+  await callHost(rollback, 'summarize', { gameId: GAME })
+  for (const record of rollback.records) {
+    if (record.data?.tables) delete record.data.tables.classicMode
+  }
+  rollback.addTurn('第三轮正文。', 'v1', '继续')
+  view = await callHost(rollback, 'read', { gameId: GAME })
+  assert.equal(view.classicMigration?.needed, true)
+  rollback.setRunTask(async () => ({ text: '旧线补总结。' }))
+  await callHost(rollback, 'classic-backfill', { gameId: GAME })
+  view = await callHost(rollback, 'read', { gameId: GAME })
+  assert.equal(view.classicMigration, null)
+  assert.deepEqual(view.bigSummaries, [{ row_id: 1, summary_text: '旧线补总结。' }])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001'])
+
+  rollback.publishTurn(2, '回退到第二轮正文。', 'v1')
+  view = await callHost(rollback, 'read', { gameId: GAME })
+  assert.deepEqual(view.classicMigration, { needed: true, overflowRows: 1, batches: 1, recentChronicleRows: 2 })
+  assert.deepEqual(view.bigSummaries, [])
+  assert.deepEqual(view.hiddenRowIds, [])
+  await assert.rejects(callHost(rollback, 'summarize', { gameId: GAME }), /需先在面板确认补全大总结/)
+
+  rollback.publishTurn(3, '回到第三轮正文。', 'v1')
+  view = await callHost(rollback, 'read', { gameId: GAME })
+  assert.equal(view.classicMigration, null)
+  assert.deepEqual(view.bigSummaries, [{ row_id: 1, summary_text: '旧线补总结。' }])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001'])
+})
+
+test('全局窗口设置读取失败不静默用默认值：历史窗口不限制，整理与补总结报错且不写数据', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2, historyRounds: 0 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(1)]))
+  const originalRead = host.tavern.readPluginData
+  host.tavern.readPluginData = async () => { throw new Error('模拟插件数据读取失败') }
+  try {
+    assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+    await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /读取经典记忆窗口设置失败/)
+    await assert.rejects(callHost(host, 'classic-backfill', { gameId: GAME }), /读取经典记忆窗口设置失败/)
+    await assert.rejects(callHost(host, 'classic-settings'), /读取经典记忆窗口设置失败/)
+    assert.equal(host.calls.runTask.length, 0)
+    assert.equal(host.records.length, 0)
+    const view = await callHost(host, 'read', { gameId: GAME })
+    assert.equal(view.classicMigration, null)
+    assert.deepEqual(view.rows, [])
+  } finally {
+    host.tavern.readPluginData = originalRead
+  }
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 0)
+  assert.deepEqual(await callHost(host, 'classic-settings'), { ok: true, recentChronicleRows: 2, historyRounds: 0 })
 })
