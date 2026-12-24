@@ -1,4 +1,4 @@
-// shujuku 浏览器侧面板（首版）：只展示与编辑纪要表，并提供「整理数据」按钮。
+// shujuku 浏览器侧面板：展示与编辑八张表，提供「整理数据」与按人物卡的注入开关。
 // 数据读写全部经宿主插件接口（tavernUi.callHost），不直接访问宿主页面或数据文件。
 window.__ModuleLoader__.load({
   id: 'shujuku',
@@ -47,6 +47,13 @@ window.__ModuleLoader__.load({
 .sj-auto input { margin-top: 3px; accent-color: var(--sj-accent); }
 .sj-auto-text { display: flex; flex-direction: column; gap: 2px; }
 .sj-auto-hint { color: var(--sj-muted); font-size: 11px; line-height: 1.45; }
+.sj-inject { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border-radius: 8px; border: 1px solid var(--sj-border); background: var(--sj-surface); font-size: 12px; }
+.sj-inject-title { font-weight: 600; }
+.sj-inject-hint { color: var(--sj-muted); font-size: 11px; line-height: 1.45; }
+.sj-inject-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 4px 10px; }
+.sj-inject-item { display: flex; align-items: center; gap: 5px; }
+.sj-inject-item input { margin: 0; accent-color: var(--sj-accent); }
+.sj-inject-lock { color: var(--sj-muted); font-size: 11px; }
 .sj-global { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); font-size: 12px; }
 .sj-global-title { grid-column: 1 / -1; margin-bottom: 2px; font-size: 12px; font-weight: 600; }
 .sj-global-label { color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
@@ -134,6 +141,8 @@ window.__ModuleLoader__.load({
       const [autoSummarize, setAutoSummarize] = React.useState(false)
       const [autoLoaded, setAutoLoaded] = React.useState(false)
       const [autoBusy, setAutoBusy] = React.useState(false)
+      const [injectionSettings, setInjectionSettings] = React.useState(null)
+      const [injectionBusy, setInjectionBusy] = React.useState(false)
       const [timeEditTurn, setTimeEditTurn] = React.useState(null)
       const [timeDraft, setTimeDraft] = React.useState('')
       const [timeSaving, setTimeSaving] = React.useState(false)
@@ -175,6 +184,33 @@ window.__ModuleLoader__.load({
           }
         } catch {
           if (mountedRef.current) setAutoLoaded(false)
+        }
+      }, [ui, gameId])
+
+      const loadInjectionSettings = React.useCallback(async () => {
+        if (!gameId) {
+          if (mountedRef.current) setInjectionSettings(null)
+          return
+        }
+        try {
+          const result = await call(ui, 'injection-settings', { gameId })
+          if (!mountedRef.current) return
+          if (result && Array.isArray(result.tables)) {
+            setInjectionSettings({
+              available: result.available === true,
+              reason: typeof result.reason === 'string' ? result.reason : '',
+              tables: result.tables.map(table => ({
+                key: String(table?.key || ''),
+                label: String(table?.label || ''),
+                locked: table?.locked === true,
+                inject: table?.inject === true,
+              })),
+            })
+          } else {
+            setInjectionSettings(null)
+          }
+        } catch {
+          if (mountedRef.current) setInjectionSettings(null)
         }
       }, [ui, gameId])
 
@@ -225,6 +261,8 @@ window.__ModuleLoader__.load({
         setAutoSummarize(false)
         setAutoLoaded(false)
         setAutoBusy(false)
+        setInjectionSettings(null)
+        setInjectionBusy(false)
         setTimeEditTurn(null)
         setTimeDraft('')
         setTimeSaving(false)
@@ -234,7 +272,8 @@ window.__ModuleLoader__.load({
         setCalibrateSaving(false)
         load()
         loadSettings()
-      }, [gameId, load, loadSettings])
+        loadInjectionSettings()
+      }, [gameId, load, loadSettings, loadInjectionSettings])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const coveredThrough = Number(view?.coveredThrough) || 0
@@ -804,10 +843,39 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const onToggleInjection = async tableKey => {
+        if (!gameId || !injectionSettings?.available || injectionBusy) return
+        const table = injectionSettings.tables.find(item => item.key === tableKey)
+        if (!table || table.locked) return
+        const next = !table.inject
+        setInjectionBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'set-injection', { gameId, table: tableKey, enabled: next })
+          if (!mountedRef.current) return
+          const actual = result?.inject === true
+          setInjectionSettings(prev => (prev
+            ? { ...prev, tables: prev.tables.map(item => (item.key === tableKey ? { ...item, inject: actual } : item)) }
+            : prev))
+          setNotice(`${table.label}：已${actual ? '开启' : '关闭'}随正文附带。`)
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setInjectionBusy(false)
+        }
+      }
+
       const onRefresh = () => {
         if (!gameId || loading || summarizing || saving || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
         load({ silent: true })
         loadLogs()
+        loadInjectionSettings()
       }
 
       const toggleLogs = () => {
@@ -1116,7 +1184,7 @@ window.__ModuleLoader__.load({
         confirmReset
           ? h('div', { className: 'sj-box sj-confirm' },
               h('div', null, confirmReset === 'database'
-                ? '将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支与每轮自动整理设置不受影响；清空后旧数据不可恢复。'
+                ? '将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、每轮自动整理设置与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
                 : '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
               h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
                 h('button', {
@@ -1125,6 +1193,25 @@ window.__ModuleLoader__.load({
                 h('button', {
                   type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
                 }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
+          : null,
+        injectionSettings
+          ? h('div', { className: 'sj-inject' },
+              h('div', { className: 'sj-inject-title' }, '随正文附带的数据'),
+              h('div', { className: 'sj-inject-hint' }, injectionSettings.available
+                ? '按人物卡保存，同一人物卡的对局共用。取消勾选后，该项不再随正文附带；整理、保存与其他功能不受影响。'
+                : (injectionSettings.reason || '当前对局未绑定人物卡，保持全部注入。')),
+              h('div', { className: 'sj-inject-grid' },
+                injectionSettings.tables.map(table => h('label', { key: table.key, className: 'sj-inject-item' },
+                  h('input', {
+                    type: 'checkbox', checked: table.inject,
+                    disabled: table.locked || !injectionSettings.available || injectionBusy,
+                    'data-table': table.key,
+                    'aria-label': table.locked ? `${table.label}（固定附带）` : table.label,
+                    onChange: () => onToggleInjection(table.key),
+                  }),
+                  h('span', null, table.label),
+                  table.locked ? h('span', { className: 'sj-inject-lock' }, '固定') : null))),
+              injectionBusy ? h('div', { className: 'sj-inject-hint' }, '正在保存…') : null)
           : null,
         view
           ? h('div', { className: 'sj-global' },

@@ -1,16 +1,19 @@
 # shujuku（龙血玄黄·数据库 DSH Tavern 移植）
 
-DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移入酒馆，随剧情整理或手工维护，并向下一轮正文注入纪要/重要角色。当前为开发版（`0.0.0-dev.0`）；持久世界书导出、召回、续写、推演、正文优化等未纳入。
+DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移入酒馆，随剧情整理或手工维护，并把当前可见剧情线的最新数据与记忆索引直接注入正文请求（不写宿主世界书）。当前为开发版（`0.0.0-dev.0`）；持久世界书导出、召回、续写、推演、正文优化等未纳入。
 
 ## 使用
 
 - 安装/更新：酒馆插件管理填写 `https://github.com/tueyk/shujuku/tree/test`；宿主侧代码更新后需重启/重载酒馆。固定分支安装下“更新”按钮一直显示（重新拉取 `test`），不是故障。
 - 面板：侧栏「数据库」。顶部有复制数据、下载数据、导入表格、刷新、重置本局纪要、重置数据库、整理数据；底部为可折叠调试日志。表卡显示“第 N 楼更新”；时间记录、提示也只用可见楼层号，不显示内部轮次编号。重置二次确认紧贴顶部操作栏下方。
 - 八张表：纪要、全局数据、主角、选项、主角技能、背包物品、任务与事件、重要角色。「整理数据」在后台模型的同一次 `chronicle_submit` 调用中一并整理全部八张表。首次整理或重置数据库后没有旧表快照时，八项都必须显式提交：多行表无内容交空数组 `[]`，对象字段按必填项填写，漏交或传 null 会被校验拒绝并退回模型重试；已有旧快照的表才可在后续整理中省略并沿用上一条，显式空数组清空多行表。任一表校验失败整次不写入。面板均可手工编辑/新建（整表替换），编辑/删除单条纪要与重置纪要不改其它表。
-- 重置：`重置本局纪要` 只清当前线纪要与进度；`重置数据库` 先二次确认，再清空当前线全部八表、时间记录/基线与年龄锚点，保留聊天正文、其它对局/分支与自动整理设置。重置数据库后可重新整理全部可见剧情并重新提交首次基线。两者只作用于当前可见剧情线，逐记录覆盖、非跨轮事务。
+- 重置：`重置本局纪要` 只清当前线纪要与进度；`重置数据库` 先二次确认，再清空当前线全部八表、时间记录/基线与年龄锚点，保留聊天正文、其它对局/分支、自动整理设置与按人物卡的注入设置。重置数据库后可重新整理全部可见剧情并重新提交首次基线。两者只作用于当前可见剧情线，逐记录覆盖、非跨轮事务。
 - 自动整理（默认关，按局保存）：开启时若已有非开场白剧情且空闲会立即补整理；之后回合结算触发，进行中再有回合结束会排队，失败不重试、不影响正文。开启后每次整理完自动刷新视图（5 秒静默轮询；编辑、确认、保存、校准期间暂停）。
 - 复制/下载/导入：`复制数据` 输出 `shujuku-data-export` v1 JSON（当前视图/八表快照）；`下载数据` 存为 `shujuku-<gameId>-t<turn>.json`；`导入表格` 从剪贴板读取同格式，确认后仅恢复导出中非空的七张非纪要表到当前轮次，保留纪要/进度，空表不覆盖。角色卡可复制角色索引，单条纪要可复制纯文本。均不写宿主世界书。
-- 注入：`turnSection` 名称 `chronicle`，合并纪要（最近至多 15 条）与重要角色（至多 20 名、2000 字），总长 ≤8000 字；没有纪要但存在角色时仍注入角色。注入或读取失败不影响正文。
+- 随正文附带设置：面板展示「随正文附带的数据」，按人物卡保存默认值（同一人物卡的对局共用，不随单局存档走）。纪要表固定附带不可关闭，全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表与重要角色表可单独取消；取消后只影响正文附带，不影响整理、保存、读取、编辑、复制下载导入或其他功能。未绑定人物卡或宿主不支持按卡插件数据时保持全部注入并禁用开关。
+- 注入：每轮按当前可见剧情线重新计算，通过 `turnSection`（`chronicle`、`chronicle-01` … 共 32 段，`writingReference: true`）直接进入正文请求；不生成也不修改宿主世界书条目。单段不超过宿主 8000 字，按完整表块/表行边界装入分段，超过 32 段上限时在末段注明其余文本字数未列出。注入或读取注入设置失败不影响正文生成。
+- 注入内容按上游默认导出规则：六张表（全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表）的最新数据放在 `<最新数据与记录>` 中；纪要表提供常驻 `<已发生的事件概览>` 索引（编码索引、时间跨度、概览）与按编码索引关键词触发的 `<记忆回溯>` 行；重要角色表提供常驻 `<已登场角色>` 索引（姓名、一句话介绍）与按姓名关键词触发的重要角色明细。空表、空行、空数据库不注入；关闭某表时，该表的数据块、对应索引与逐行明细一起不注入；纪要表固定注入。
+- 关键词在玩家本轮输入及最近两轮可见正文与输入中匹配（编码索引不区分大小写；姓名按逗号拆分，并支持括号前的简称）。
 
 ## 代码托管时间与年龄
 
@@ -36,9 +39,10 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 ## 存储与接口
 
 - 按轮数据：仅纪要时保存旧 `chronicle-delta`；多表保存 `{version:2, kind:'shujuku-data', tables:{...}}`（≤64 KB/轮）。读取按当前可见剧情线重建；支持旧记录迁移。日志仅进程内存 ≤120 条，不写文件。
-- 浏览器面板不依赖 npm：`client.js` 通过 `window.__ModuleLoader__.load` 挂载 React；宿主入口 `index.mjs` 注册 `read/summarize/update/delete/reset/reset-database/settings/set-auto/logs`、`update-global/update-protagonist/update-options/update-skills/update-inventory/update-quests/update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 与 `turnSection`、`onTurnSettled`。宿主 `tavern.handle` 只允许小写字母、数字及 `. _ : / -`。
-- 需要宿主插件接口 v8 且开放按轮分页（`turnDataPage`）。
-- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
+- 按人物卡保存的注入设置存插件自己的插件数据（`readPluginData` / `savePluginData`，宿主提供 `updatePluginData` 时优先原子更新），保存时保留其它根字段与其它人物卡条目；不写宿主文件或世界书。
+- 浏览器面板不依赖 npm：`client.js` 通过 `window.__ModuleLoader__.load` 挂载 React；宿主入口 `index.mjs` 注册 `read/summarize/update/delete/reset/reset-database/settings/set-auto/injection-settings/set-injection/logs`、`update-global/update-protagonist/update-options/update-skills/update-inventory/update-quests/update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 与多段 `turnSection`、`onTurnSettled`。宿主 `tavern.handle` 只允许小写字母、数字及 `. _ : / -`。
+- 需要宿主插件接口 v8 且开放按轮分页（`turnDataPage`）；按卡注入设置另需 `getGameCardId` 与 `readPluginData` / `savePluginData`（有 `updatePluginData` 时优先），缺失或对局未绑定人物卡时保持全部注入。
+- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/injection.mjs` 表级注入开关、渲染与分段；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
 
 ## 开发与测试
 

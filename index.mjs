@@ -1,6 +1,7 @@
 // shujuku（龙血玄黄·数据库 DSH Tavern 移植）宿主侧入口。
-// 首版只做纪要表：手动整理、查看与编辑、按轮增量保存、下一轮正文注入。
+// 八张表的整理、编辑与查看，下一轮正文注入与按人物卡的注入开关。
 import { HANDLER_PREFIX, createChronicleService } from './lib/service.mjs'
+import { MAX_INJECTION_SECTIONS } from './lib/injection.mjs'
 
 export const name = 'shujuku'
 export const inject = ['tavern']
@@ -42,6 +43,8 @@ export function apply(ctx) {
   registerHandle('restore-tables', async args => service.restoreTablesState(args?.gameId, args?.exported))
   registerHandle('settings', async args => service.readSettings(args?.gameId))
   registerHandle('set-auto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
+  registerHandle('injection-settings', async args => service.readInjectionSettings(args?.gameId))
+  registerHandle('set-injection', async args => service.setInjectionEnabled(args?.gameId, args?.table, args?.enabled))
   registerHandle('logs', async args => service.readLogs({ limit: args?.limit }))
 
   if (typeof tavern.onTurnSettled === 'function') {
@@ -59,13 +62,22 @@ export function apply(ctx) {
   }
 
   if (typeof tavern.turnSection === 'function') {
-    try {
-      tavern.turnSection({
-        name: 'chronicle',
-        text: async ({ gameId }) => service.renderPromptSection(gameId),
-      })
-    } catch (error) {
-      warn('注册纪要注入失败:', error?.message || error)
+    for (let chunkIndex = 0; chunkIndex < MAX_INJECTION_SECTIONS; chunkIndex += 1) {
+      try {
+        tavern.turnSection({
+          name: chunkIndex === 0 ? 'chronicle' : `chronicle-${String(chunkIndex).padStart(2, '0')}`,
+          writingReference: true,
+          text: async args => service.renderPromptSection(args?.gameId, {
+            chunkIndex,
+            input: args?.input,
+            turn: args?.turn,
+            storyTurn: args?.storyTurn,
+          }),
+        })
+      } catch (error) {
+        warn('注册数据注入失败:', error?.message || error)
+        break
+      }
     }
   }
 

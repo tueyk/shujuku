@@ -1073,7 +1073,7 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   const autoIndex = allNodes.findIndex(el => el.props?.className === 'sj-auto')
   assert.ok(confirmIndex >= 0 && confirmIndex < firstCardIndex && confirmIndex < autoIndex, '重置二次确认应紧跟顶部操作区，位于卡片与自动整理设置之前')
   assert.ok(text.includes('将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
-  assert.ok(text.includes('聊天正文、其它对局、其它分支与每轮自动整理设置不受影响'))
+  assert.ok(text.includes('聊天正文、其它对局、其它分支、每轮自动整理设置与按人物卡的附带设置不受影响'))
   await buttonByLabel(tree, '确认重置数据库').props.onClick()
   await settle()
   assert.deepEqual(calls.filter(call => call.route === 'shujuku/reset-database').map(call => call.args), [{ gameId: 'g1' }])
@@ -1086,5 +1086,112 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   tree = harness.render(render)
   assert.ok(!textOf(tree).includes('确认重置数据库'))
   assert.equal(calls.filter(call => call.route === 'shujuku/reset-database').length, 1)
+  harness.unmount()
+})
+
+test('client.js Panel：按人物卡展示附带开关，切换调用 set-injection 并更新勾选；纪要表固定不可关', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  let settings = {
+    available: true,
+    tables: [
+      { key: 'chronicle', label: '纪要表', locked: true, inject: true },
+      { key: 'globalState', label: '全局数据表', locked: false, inject: true },
+      { key: 'protagonist', label: '主角信息表', locked: false, inject: true },
+      { key: 'options', label: '选项表', locked: false, inject: true },
+      { key: 'protagonistSkills', label: '主角技能表', locked: false, inject: true },
+      { key: 'inventory', label: '背包物品表', locked: false, inject: true },
+      { key: 'quests', label: '任务与事件表', locked: false, inject: true },
+      { key: 'importantCharacters', label: '重要角色表', locked: false, inject: true },
+    ],
+  }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/injection-settings') return structuredClone(settings)
+      if (route === 'shujuku/set-injection') {
+        const table = settings.tables.find(item => item.key === args.table)
+        table.inject = args.enabled === true
+        return { ok: true, table: args.table, inject: table.inject }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+  }
+  let text = textOf(tree)
+  assert.ok(text.includes('随正文附带的数据'))
+  assert.ok(text.includes('按人物卡保存，同一人物卡的对局共用'))
+  assert.ok(text.includes('纪要表'))
+  const checkboxOf = key => {
+    const input = elementsOf(tree).find(el => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['data-table'] === key)
+    assert.ok(input, `应有 ${key} 复选框`)
+    return input
+  }
+  const chronicle = checkboxOf('chronicle')
+  assert.equal(chronicle.props.checked, true)
+  assert.equal(chronicle.props.disabled, true)
+  const protagonist = checkboxOf('protagonist')
+  assert.equal(protagonist.props.checked, true)
+  assert.equal(protagonist.props.disabled, false)
+
+  await protagonist.props.onChange()
+  await settle()
+  assert.deepEqual(calls.filter(call => call.route === 'shujuku/set-injection'), [
+    { route: 'shujuku/set-injection', args: { gameId: 'g1', table: 'protagonist', enabled: false } },
+  ])
+  assert.equal(checkboxOf('protagonist').props.checked, false)
+  text = textOf(tree)
+  assert.ok(text.includes('主角信息表：已关闭随正文附带。'))
+  assert.ok(calls.some(call => call.route === 'shujuku/logs'))
+  harness.unmount()
+})
+
+test('client.js Panel：未绑定人物卡时展示原因，全部保持勾选且不可切换', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/injection-settings') {
+        return {
+          available: false,
+          reason: '当前对局未绑定人物卡，保持全部注入。',
+          tables: [
+            { key: 'chronicle', label: '纪要表', locked: true, inject: true },
+            { key: 'protagonist', label: '主角信息表', locked: false, inject: true },
+          ],
+        }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  assert.ok(text.includes('当前对局未绑定人物卡，保持全部注入。'))
+  const inputs = elementsOf(tree).filter(el => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['data-table'])
+  assert.equal(inputs.length, 2)
+  assert.ok(inputs.every(input => input.props.checked === true && input.props.disabled === true))
   harness.unmount()
 })
