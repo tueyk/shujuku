@@ -3,7 +3,7 @@
   "version": "0.0.0-dev.0",
   "private": true,
   "type": "module",
-  "description": "龙血玄黄·数据库 DSH Tavern 移植：八张表的整理、编辑、查看与提示词注入开关。",
+  "description": "龙血玄黄·数据库 DSH Tavern 移植：八张表整理、固定经典大总结记忆、按窗口注入与按人物卡的注入开关。",
   "exports": {
     ".": "./index.mjs",
     "./client": "./client.js"

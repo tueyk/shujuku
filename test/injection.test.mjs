@@ -101,7 +101,7 @@ test('按卡存储：保留其它根字段与其它人物卡，关闭清空时�
   assert.equal(restored.injection.cards.some(card => card.cardId === 'card-a'), false)
 })
 
-test('注入渲染：六张最新表、纪要索引、角色索引与关键词命中行按顺序生成', () => {
+test('注入渲染：六张最新表、经典常驻纪要正文、角色索引与关键词命中行按顺序生成', () => {
   const blocks = buildInjectionBlocks({ snapshot: snapshot(), scanText: '林默刚才提到 AM0002' })
   const text = blocks.join('\n\n')
   assert.ok(text.startsWith('<最新数据与记录>\n'))
@@ -111,22 +111,21 @@ test('注入渲染：六张最新表、纪要索引、角色索引与关键词�
   assert.ok(text.includes('| 野外急救 | 主动 | 熟练 | 处理外伤 |'))
   assert.ok(text.includes('| 铜钥匙 | 1 | 档案室侧门钥匙 | 关键物品 |'))
   assert.ok(text.includes('| 核查失窃案 | 主线任务 | 老周 | 查明物资去向 | 刚接手 | 3天 | 线索 | 失去信任 |'))
-  assert.ok(text.includes('<已发生的事件概览>\n| 编码索引 | 时间跨度 | 概览 |'))
-  assert.ok(text.includes('| AM0001 | 2026-03-15 09:00 ~ 2026-03-15 09:30 | 茶馆会面 |'))
+  assert.ok(!text.includes('<已发生的事件概览>'))
+  assert.ok(text.includes('<记忆回溯>'))
+  assert.ok(text.includes('| 2026-03-15 09:00 ~ 2026-03-15 09:30 | 旧城区·茶馆 | 主角在茶馆与掌柜会面。 | 茶馆会面 | AM0001 |'))
   assert.ok(text.includes('以下为已经登场过的角色：\n<已登场角色>\n| 姓名 | 一句话介绍 |'))
   assert.ok(text.includes('| 林默（已死亡） | 城东诊所医师 |'))
-  assert.ok(text.includes('<记忆回溯>'))
   assert.ok(text.includes('| 2026-03-15 09:30 ~ 2026-03-15 10:00 | 旧城区·茶馆 | 掌柜拿出缺页账册。 | 账册缺页 | AM0002 |'))
-  assert.ok(!text.includes('主角在茶馆与掌柜会面。')) // AM0001 未命中，只出现索引
   assert.ok(text.includes('# 重要角色表'))
   assert.ok(text.includes('| 林默（已死亡） | 男/32 | 城东诊所医师 | 短发戴眼镜 | 旧药箱;诊所钥匙 | 是 | 长期行医 |'))
-  assert.ok(text.indexOf('<最新数据与记录>') < text.indexOf('<已发生的事件概览>'))
-  assert.ok(text.indexOf('<已发生的事件概览>') < text.indexOf('<已登场角色>'))
-  assert.ok(text.indexOf('<已登场角色>') < text.indexOf('<记忆回溯>'))
+  assert.ok(text.indexOf('<最新数据与记录>') < text.indexOf('<记忆回溯>'))
+  assert.ok(text.indexOf('<记忆回溯>') < text.indexOf('<已登场角色>'))
+  assert.ok(text.indexOf('<已登场角色>') < text.indexOf('# 重要角色表'))
   assert.ok(text.indexOf('</记忆回溯>') < text.indexOf('# 重要角色表'))
 })
 
-test('注入渲染：关闭的表连同对应索引/关键词行一起不注入，纪要表始终保留；空表不注入', () => {
+test('注入渲染：关闭的表连同对应索引/关键词行一起不注入，经典纪要与大总结始终保留；空表不注入', () => {
   const disabled = ['protagonist', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters']
   const text = buildInjectionBlocks({
     snapshot: snapshot({
@@ -146,9 +145,9 @@ test('注入渲染：关闭的表连同对应索引/关键词行一起不注入�
   assert.ok(!text.includes('<已登场角色>'))
   assert.ok(!text.includes('# 重要角色表'))
   assert.ok(!text.includes('林默'))
-  assert.ok(text.includes('<已发生的事件概览>'))
   assert.ok(text.includes('<记忆回溯>'))
   assert.ok(text.includes('AM0002'))
+  assert.ok(text.includes('主角在茶馆与掌柜会面。'))
 
   const noChronicle = buildInjectionBlocks({
     snapshot: snapshot({ chronicle: { rows: [] }, options: null }),
@@ -156,10 +155,16 @@ test('注入渲染：关闭的表连同对应索引/关键词行一起不注入�
   }).join('\n\n')
   assert.ok(noChronicle.includes('# 主角信息表'))
   assert.ok(!noChronicle.includes('# 全局数据表'))
-  assert.ok(!noChronicle.includes('<已发生的事件概览>'))
+  assert.ok(!noChronicle.includes('<记忆回溯>'))
 
   const empty = buildInjectionBlocks({ snapshot: { chronicle: { rows: [] } } })
   assert.deepEqual(empty, [])
+
+  const withSummary = buildInjectionBlocks({
+    snapshot: snapshot({ bigSummaries: [{ row_id: 1, summary_text: '旧阶段已经完整归纳。' }] }),
+  }).join('\n\n')
+  assert.ok(withSummary.includes('<大总结>\n| 总结 |\n|---|\n| 旧阶段已经完整归纳。 |\n</大总结>'))
+  assert.ok(withSummary.indexOf('<记忆回溯>') < withSummary.indexOf('<大总结>'))
 })
 
 test('关键词匹配：纪要用编码索引，角色用姓名（含括号标注的简称，按逗号拆分）', () => {

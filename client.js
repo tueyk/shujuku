@@ -1,4 +1,4 @@
-// shujuku 浏览器侧面板：展示与编辑八张表，提供「整理数据」与按人物卡的注入开关。
+// shujuku 浏览器侧面板：展示与编辑八张表，查看只读大总结，管理经典窗口、补总结与按人物卡的注入开关。
 // 数据读写全部经宿主插件接口（tavernUi.callHost），不直接访问宿主页面或数据文件。
 window.__ModuleLoader__.load({
   id: 'shujuku',
@@ -150,6 +150,11 @@ window.__ModuleLoader__.load({
       const [calibrateMode, setCalibrateMode] = React.useState('current')
       const [calibrateDraft, setCalibrateDraft] = React.useState('')
       const [calibrateSaving, setCalibrateSaving] = React.useState(false)
+      const [hostGate, setHostGate] = React.useState(null)
+      const [classicSettings, setClassicSettings] = React.useState(null)
+      const [classicDrafts, setClassicDrafts] = React.useState({ recentChronicleRows: '15', historyRounds: '5' })
+      const [classicBusy, setClassicBusy] = React.useState(false)
+      const [backfillBusy, setBackfillBusy] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -214,6 +219,27 @@ window.__ModuleLoader__.load({
         }
       }, [ui, gameId])
 
+      const loadClassicSettings = React.useCallback(async () => {
+        try {
+          const result = await call(ui, 'classic-settings')
+          if (!mountedRef.current) return
+          if (result && Number.isSafeInteger(result.recentChronicleRows) && Number.isSafeInteger(result.historyRounds)) {
+            setClassicSettings({
+              recentChronicleRows: result.recentChronicleRows,
+              historyRounds: result.historyRounds,
+            })
+            setClassicDrafts({
+              recentChronicleRows: String(result.recentChronicleRows),
+              historyRounds: String(result.historyRounds),
+            })
+          } else {
+            setClassicSettings(null)
+          }
+        } catch {
+          if (mountedRef.current) setClassicSettings(null)
+        }
+      }, [ui])
+
       const load = React.useCallback(async (options = {}) => {
         const silent = options.silent === true
         if (!gameId) {
@@ -270,12 +296,39 @@ window.__ModuleLoader__.load({
         setCalibrateMode('current')
         setCalibrateDraft('')
         setCalibrateSaving(false)
-        load()
-        loadSettings()
-        loadInjectionSettings()
-      }, [gameId, load, loadSettings, loadInjectionSettings])
+        setHostGate(null)
+        setClassicSettings(null)
+        setClassicDrafts({ recentChronicleRows: '15', historyRounds: '5' })
+        setClassicBusy(false)
+        setBackfillBusy(false)
+        let cancelled = false
+        const init = async () => {
+          let status = null
+          try {
+            status = await call(ui, 'host-status')
+          } catch {
+            // 旧宿主没有本路由时继续原有读取；服务端仍会按运行门控拒绝操作。
+          }
+          if (cancelled) return
+          if (status && status.allowed === false) {
+            setHostGate({ allowed: false, reason: typeof status.reason === 'string' ? status.reason : '当前不满足运行条件。' })
+            setLoading(false)
+            return
+          }
+          setHostGate({ allowed: true, reason: '' })
+          load()
+          loadSettings()
+          loadInjectionSettings()
+          loadClassicSettings()
+        }
+        void init()
+        return () => { cancelled = true }
+      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, ui])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
+      const hiddenRowIds = Array.isArray(view?.hiddenRowIds) ? view.hiddenRowIds : []
+      const hiddenRowSet = new Set(hiddenRowIds)
+      const bigSummaries = Array.isArray(view?.bigSummaries) ? view.bigSummaries : []
       const coveredThrough = Number(view?.coveredThrough) || 0
       const currentTurn = Number.isFinite(Number(view?.turn)) ? Number(view.turn) : 0
       const globalState = view?.globalState ?? null
@@ -871,11 +924,92 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const onSaveClassicSettings = async () => {
+        if (classicBusy) return
+        const recentText = String(classicDrafts.recentChronicleRows ?? '').trim()
+        const historyText = String(classicDrafts.historyRounds ?? '').trim()
+        if (!/^\d+$/.test(recentText) || Number(recentText) < 1 || Number(recentText) > 200) {
+          setError('可见纪要窗口必须是 1–200 的整数。')
+          setNotice('')
+          return
+        }
+        if (!/^\d+$/.test(historyText) || Number(historyText) < 0 || Number(historyText) > 100) {
+          setError('保留正文轮数必须是 0–100 的整数。')
+          setNotice('')
+          return
+        }
+        setClassicBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'set-classic-settings', {
+            patch: {
+              recentChronicleRows: Number(recentText),
+              historyRounds: Number(historyText),
+            },
+          })
+          if (!mountedRef.current) return
+          const next = {
+            recentChronicleRows: Number.isSafeInteger(result?.recentChronicleRows) ? result.recentChronicleRows : Number(recentText),
+            historyRounds: Number.isSafeInteger(result?.historyRounds) ? result.historyRounds : Number(historyText),
+          }
+          setClassicSettings(next)
+          setClassicDrafts({
+            recentChronicleRows: String(next.recentChronicleRows),
+            historyRounds: String(next.historyRounds),
+          })
+          setNotice('经典记忆窗口已保存，下一次正文请求按新窗口生效。')
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setClassicBusy(false)
+        }
+      }
+
+      const onBackfillClassic = async () => {
+        const migration = view?.classicMigration
+        if (!gameId || backfillBusy || !migration?.needed) return
+        const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`当前有 ${migration.overflowRows} 条较早纪要超出经典窗口，将分 ${migration.batches} 批调用后台模型补全大总结，并隐藏这些已归纳纪要。继续吗？`)
+          : false
+        if (!confirmed) {
+          setNotice('已取消补全大总结。')
+          return
+        }
+        setBackfillBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'classic-backfill', { gameId })
+          if (!mountedRef.current) return
+          setNotice(result?.generated > 0
+            ? `已补全 ${result.generated} 条大总结，隐藏 ${result.hiddenRows ?? 0} 条已归纳纪要。`
+            : '当前无需补全大总结。')
+          await load({ silent: true })
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setBackfillBusy(false)
+        }
+      }
+
       const onRefresh = () => {
         if (!gameId || loading || summarizing || saving || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
         load({ silent: true })
         loadLogs()
         loadInjectionSettings()
+        loadClassicSettings()
       }
 
       const toggleLogs = () => {
@@ -900,9 +1034,11 @@ window.__ModuleLoader__.load({
       }
 
       const buildExportPayload = () => {
+        const bigSummaries = Array.isArray(view?.bigSummaries) ? view.bigSummaries : []
+        const hiddenRowIds = Array.isArray(view?.hiddenRowIds) ? view.hiddenRowIds : []
         return {
           schema: 'shujuku-data-export',
-          version: 1,
+          version: 2,
           gameId: gameId || null,
           turn: currentTurn,
           textVersion: view.textVersion || '',
@@ -914,6 +1050,8 @@ window.__ModuleLoader__.load({
             summary: row.summary,
             chronicle_text: row.chronicle_text,
           })),
+          bigSummaries: bigSummaries.map(row => ({ row_id: row.row_id, summary_text: row.summary_text })),
+          hiddenRowIds: hiddenRowIds.slice(),
           globalState: globalState ? { ...globalState } : null,
           protagonist: protagonist ? { ...protagonist } : null,
           options: options ? { ...options } : null,
@@ -992,18 +1130,25 @@ window.__ModuleLoader__.load({
           } catch {
             throw new Error('剪贴板内容不是有效的导出数据。')
           }
-          if (!exported || exported.schema !== 'shujuku-data-export' || exported.version !== 1) {
+          if (!exported || exported.schema !== 'shujuku-data-export' || (exported.version !== 1 && exported.version !== 2)) {
             throw new Error('剪贴板内容不是本插件的导出数据。')
           }
           if (exported.gameId && exported.gameId !== gameId) {
             throw new Error('导出数据属于其它对局，不能导入当前对局。')
           }
           const tableKeys = ['globalState', 'protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters']
-          if (!tableKeys.some(key => exported[key] != null)) {
+          const isV2 = exported.version === 2
+          if (isV2 && (!Array.isArray(exported.bigSummaries) || !Array.isArray(exported.hiddenRowIds))) {
+            throw new Error('导出数据缺少大总结或隐藏纪要状态。')
+          }
+          const hasClassic = isV2 && ((exported.bigSummaries?.length ?? 0) > 0 || (exported.hiddenRowIds?.length ?? 0) > 0)
+          if (!tableKeys.some(key => exported[key] != null) && !hasClassic) {
             throw new Error('导出数据中没有可恢复的表格快照。')
           }
           const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
-            ? window.confirm('将用剪贴板中导出的表格快照覆盖当前对局对应表（不改纪要），继续吗？')
+            ? window.confirm(isV2
+                ? '将用剪贴板中导出的表格、大总结与隐藏状态覆盖当前对局对应内容（不改纪要），继续吗？'
+                : '将用剪贴板中导出的表格快照覆盖当前对局对应表（不改纪要），继续吗？')
             : false
           if (!confirmed) {
             setNotice('已取消导入。')
@@ -1011,7 +1156,9 @@ window.__ModuleLoader__.load({
           }
           const result = await call(ui, 'restore-tables', { gameId, exported })
           if (!mountedRef.current) return
-          setNotice(`已恢复 ${result?.restored ?? 0} 张表（未改纪要）。`)
+          setNotice(result?.classicRestored
+            ? `已恢复 ${result?.restored ?? 0} 张表及大总结与隐藏状态（未改纪要）。`
+            : `已恢复 ${result?.restored ?? 0} 张表（未改纪要）。`)
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -1137,6 +1284,13 @@ window.__ModuleLoader__.load({
         return floor > 0 ? `${base}（第 ${floor} 楼更新）` : base
       }
 
+      if (hostGate && hostGate.allowed === false) {
+        return h('div', { className: 'sj-panel' },
+          h('style', null, CSS),
+          h('div', { className: 'sj-title' }, '数据库'),
+          h('div', { className: 'sj-box sj-error' }, hostGate.reason || '当前不满足运行条件，本插件不运行。'))
+      }
+
       return h('div', { className: 'sj-panel' },
         h('style', null, CSS),
         h('div', { className: 'sj-head' },
@@ -1184,16 +1338,53 @@ window.__ModuleLoader__.load({
         confirmReset
           ? h('div', { className: 'sj-box sj-confirm' },
               h('div', null, confirmReset === 'database'
-                ? '将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、每轮自动整理设置与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
-                : '将清空本局当前剧情线的全部纪要和整理进度，之后可重新整理生成。聊天正文、其它对局与其它分支不受影响；清空后旧纪要不可恢复。'),
+                ? '将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、每轮自动整理设置、经典窗口与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
+                : '将清空本局当前剧情线的全部纪要、大总结、隐藏状态和整理进度，之后可重新整理生成。聊天正文、其它对局、其它分支与窗口设置不受影响；清空后旧纪要不可恢复。'),
               h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
                 h('button', {
                   type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
                 }, '取消'),
-                h('button', {
-                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
-                }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
+                  h('button', {
+                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
+                  }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
           : null,
+        view?.classicMigration?.needed
+          ? h('div', { className: 'sj-box sj-confirm' },
+              h('div', null, `当前有 ${view.classicMigration.overflowRows} 条较早纪要超出经典窗口 ${view.classicMigration.recentChronicleRows} 条。首次使用固定经典模式需分 ${view.classicMigration.batches} 批调用后台模型补全大总结，并隐藏这些已归纳纪要；最近窗口内的纪要保持可见。`),
+              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small', disabled: backfillBusy || summarizing || resetting || deleting || saving || busyAfter,
+                  onClick: onBackfillClassic,
+                }, backfillBusy ? '正在补全…' : `确认补全大总结（${view.classicMigration.batches} 批）`)))
+          : null,
+        h('div', { className: 'sj-inject' },
+          h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
+          h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。DSH Tavern 的剧情前台压缩模式为「关闭」时本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),
+          h('div', { className: 'sj-inject-grid' },
+            h('label', { className: 'sj-field', key: 'recentChronicleRows' },
+              h('span', { className: 'sj-label' }, '可见纪要窗口（条，1–200）'),
+              h('input', {
+                className: 'sj-input', type: 'number', min: 1, max: 200, step: 1,
+                value: classicDrafts.recentChronicleRows, disabled: classicBusy,
+                'data-classic-setting': 'recentChronicleRows', 'aria-label': '可见纪要窗口',
+                onChange: event => setClassicDrafts(prev => ({ ...prev, recentChronicleRows: event.target.value })),
+              })),
+            h('label', { className: 'sj-field', key: 'historyRounds' },
+              h('span', { className: 'sj-label' }, '保留最近正文（轮，0–100）'),
+              h('input', {
+                className: 'sj-input', type: 'number', min: 0, max: 100, step: 1,
+                value: classicDrafts.historyRounds, disabled: classicBusy,
+                'data-classic-setting': 'historyRounds', 'aria-label': '保留最近正文轮数',
+                onChange: event => setClassicDrafts(prev => ({ ...prev, historyRounds: event.target.value })),
+              }))),
+          h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small', disabled: classicBusy,
+              onClick: onSaveClassicSettings,
+            }, classicBusy ? '保存中…' : '保存经典设置')),
+          h('div', { className: 'sj-inject-hint' }, classicSettings
+            ? `当前生效：可见纪要窗口 ${classicSettings.recentChronicleRows} 条，保留最近正文 ${classicSettings.historyRounds} 轮。`
+            : '尚未读取到当前经典设置；可点「刷新」重试。')),
         injectionSettings
           ? h('div', { className: 'sj-inject' },
               h('div', { className: 'sj-inject-title' }, '随正文附带的数据'),
@@ -1212,6 +1403,15 @@ window.__ModuleLoader__.load({
                   h('span', null, table.label),
                   table.locked ? h('span', { className: 'sj-inject-lock' }, '固定') : null))),
               injectionBusy ? h('div', { className: 'sj-inject-hint' }, '正在保存…') : null)
+          : null,
+        view
+          ? h('div', { className: 'sj-global' },
+              h('div', { className: 'sj-global-title' }, `大总结（只读，${bigSummaries.length} 条）`),
+              bigSummaries.length > 0
+                ? bigSummaries.map(row => h(React.Fragment, { key: row.row_id },
+                    h('span', { className: 'sj-global-label' }, `总结 ${row.row_id}`),
+                    h('div', { className: 'sj-global-value', style: { whiteSpace: 'pre-wrap' } }, row.summary_text)))
+                : h('div', { className: 'sj-global-empty' }, '尚无大总结。'))
           : null,
         view
           ? h('div', { className: 'sj-global' },
@@ -1608,7 +1808,8 @@ window.__ModuleLoader__.load({
                     : h(React.Fragment, null,
                         h('div', { className: 'sj-rowhead' },
                           h('span', { className: 'sj-code' }, row.code_index),
-                          h('span', { className: 'sj-time' }, row.time_span)),
+                          h('span', { className: 'sj-time' }, row.time_span),
+                          hiddenRowSet.has(row.code_index) ? h('span', { className: 'sj-time' }, '已归纳') : null),
                         h('div', { className: 'sj-line' }, h('span', { className: 'sj-label' }, '地点'), row.location),
                         h('div', { className: 'sj-line' }, h('span', { className: 'sj-label' }, '概览'), row.summary),
                         h('div', { className: 'sj-body' }, row.chronicle_text),

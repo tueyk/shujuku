@@ -14,7 +14,7 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes("call(ui, resetMode === 'database' ? 'reset-database' : 'reset', { gameId })"))
   assert.ok(source.includes('重置数据库'))
   assert.ok(source.includes('确认重置数据库'))
-  assert.ok(source.includes('将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
+  assert.ok(source.includes('将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录'))
   assert.ok(source.includes('确定删除这条纪要吗'))
   assert.ok(source.includes("call(ui, 'delete', { gameId, codeIndex })"))
   assert.ok(source.includes('每轮自动整理'))

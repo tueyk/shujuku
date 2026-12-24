@@ -93,7 +93,15 @@ function characters() {
   ]
 }
 
-function createFakeHost({ turnDataPage = true, runTaskImpl, cardId = 'card-1', pluginData = true } = {}) {
+function createFakeHost({
+  turnDataPage = true,
+  runTaskImpl,
+  cardId = 'card-1',
+  pluginData = true,
+  compactionMode = 'off',
+  contextCompaction = true,
+  historyWindow = true,
+} = {}) {
   const handlers = new Map()
   const effectCleanups = []
   const settledHandlers = []
@@ -105,6 +113,8 @@ function createFakeHost({ turnDataPage = true, runTaskImpl, cardId = 'card-1', p
   const state = { gameId: GAME, turn: 1, generating: false, settling: false, busy: false }
   const calls = { listTurnData: [], getHistory: [], saveTurnData: [], runTask: [] }
   const turnSectionDefs = []
+  const historyWindowDefs = []
+  let currentCompactionMode = compactionMode
   let currentCardId = cardId
   let runTask = runTaskImpl || (async () => ({ text: '' }))
 
@@ -113,12 +123,27 @@ function createFakeHost({ turnDataPage = true, runTaskImpl, cardId = 'card-1', p
     capabilities: {
       ...(turnDataPage ? { turnDataPage: 1 } : {}),
       ...(pluginData ? { scriptLibrary: 1 } : {}),
+      ...(contextCompaction ? { contextCompaction: 1 } : {}),
+      ...(historyWindow ? { historyWindow: 1 } : {}),
     },
     handle(route, fn) {
       if (!/^[a-z0-9][a-z0-9._:/-]{0,95}$/.test(route)) throw new Error('handle 的 name 只能用小写字母、数字和 . _ : / -，最多 96 个字符')
       handlers.set(route, fn)
     },
     turnSection(def) { turnSectionDefs.push(def) },
+    historyWindow(def) {
+      historyWindowDefs.push(def)
+      return () => {
+        const index = historyWindowDefs.indexOf(def)
+        if (index >= 0) historyWindowDefs.splice(index, 1)
+      }
+    },
+    async getContextCompaction() {
+      return {
+        foreground: { mode: currentCompactionMode, rounds: 20, percent: 80, retainRounds: 10 },
+        background: { mode: 'rounds', rounds: 20, percent: 80 },
+      }
+    },
     onTurnSettled(fn) {
       settledHandlers.push(fn)
       return () => {
@@ -241,6 +266,9 @@ function createFakeHost({ turnDataPage = true, runTaskImpl, cardId = 'card-1', p
       }
     },
     get turnSectionDefs() { return turnSectionDefs },
+    get historyWindowDefs() { return historyWindowDefs },
+    get historyWindowDef() { return historyWindowDefs[0] || null },
+    setCompactionMode(mode) { currentCompactionMode = mode },
     setCardId(id) { currentCardId = id },
     setRunTask(fn) { runTask = fn },
     async triggerSettled(info = {}) {
@@ -322,7 +350,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/delete', 'shujuku/injection-settings', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/set-injection', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-injection', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   assert.equal(host.turnSectionDefs.length, 32)
@@ -330,7 +358,7 @@ test('apply 注册处理函数与 turnSection，新对局读取为空', async ()
   assert.equal(host.turnSectionDefs[1].name, 'chronicle-01')
   assert.ok(host.turnSectionDefs.every(def => def.writingReference === true))
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [], floors: { 1: 1 }, currentFloor: 1, coveredFloor: 0 })
+  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], bigSummaries: [], hiddenRowIds: [], classicMigration: null, coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [], floors: { 1: 1 }, currentFloor: 1, coveredFloor: 0 })
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -537,7 +565,7 @@ test('回退与换版本：只读当前剧情线的增量记录，重新整理�
   assert.deepEqual(chronicleOf(host.records[2]).rows.map(r => r.code_index), ['AM0002'])
 })
 
-test('turnSection 注入：六张最新表、纪要索引与按关键词触发的纪要行；无数据或读取失败时返回空串', async () => {
+test('turnSection 注入：六张最新表与经典常驻纪要正文；无数据或读取失败时返回空串', async () => {
   const host = createFakeHost()
   const sectionText = () => host.turnSectionDef.text({ gameId: GAME, turn: host.state.turn + 1 })
   assert.equal(await sectionText(), '')
@@ -552,16 +580,17 @@ test('turnSection 注入：六张最新表、纪要索引与按关键词触发�
   assert.ok(text.includes('# 主角信息表'))
   assert.ok(text.includes('# 选项表'))
   assert.ok(!text.includes('# 主角技能表')) // 空表不注入
-  assert.ok(text.includes('<已发生的事件概览>'))
-  assert.ok(text.includes('| AM0001 | 2026-03-15 09:00 ~ 2026-03-15 09:30 | 注入测试概要 |'))
+  assert.ok(!text.includes('<已发生的事件概览>'))
+  assert.ok(text.includes('<记忆回溯>'))
+  assert.ok(text.includes('| 2026-03-15 09:00 ~ 2026-03-15 09:30 | 旧城区·茶馆 |'))
+  assert.ok(text.includes('第2条记'))
   assert.ok(text.includes('注入测试概要'))
-  assert.ok(!text.includes('<记忆回溯>'))
-  assert.ok(text.indexOf('<最新数据与记录>') < text.indexOf('<已发生的事件概览>'))
+  assert.ok(text.indexOf('<最新数据与记录>') < text.indexOf('<记忆回溯>'))
   const chunks = await Promise.all(host.turnSectionDefs.map(def => def.text({ gameId: GAME, turn: 3, input: '继续' })))
   assert.ok(chunks.every(chunk => chunk.length <= 8000))
   const hit = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '请回想 AM0001' })
   assert.ok(hit.includes('<记忆回溯>'))
-  assert.ok(hit.includes('| AM0001 |'))
+  assert.ok(hit.includes('AM0001'))
   assert.ok(hit.includes('第2条记'))
   assert.equal(await host.turnSectionDef.text({ gameId: 'missing', turn: 1 }), '')
 })
@@ -579,7 +608,7 @@ test('turnSection 注入重要角色：索引常驻，按姓名关键词触发�
   })
   await callHost(host, 'summarize', { gameId: GAME })
   let text = await host.turnSectionDef.text({ gameId: GAME, turn: 3 })
-  assert.ok(text.includes('<已发生的事件概览>'))
+  assert.ok(text.includes('<记忆回溯>'))
   assert.ok(text.includes('林默'))
   assert.ok(text.includes('城东诊所医师'))
   assert.ok(text.includes('带重要角色的注入'))
@@ -592,9 +621,9 @@ test('turnSection 注入重要角色：索引常驻，按姓名关键词触发�
   assert.ok(hitText.includes('短发戴眼镜'))
   assert.ok(hitText.includes('| 林默 | 男/32 | 城东诊所医师 |'))
   assert.ok(hitText.includes('<记忆回溯>'))
-  assert.ok(hitText.indexOf('<最新数据与记录>') < hitText.indexOf('<已发生的事件概览>'))
-  assert.ok(hitText.indexOf('<已发生的事件概览>') < hitText.indexOf('<已登场角色>'))
-  assert.ok(hitText.indexOf('<已登场角色>') < hitText.indexOf('<记忆回溯>'))
+  assert.ok(hitText.indexOf('<最新数据与记录>') < hitText.indexOf('<记忆回溯>'))
+  assert.ok(hitText.indexOf('<记忆回溯>') < hitText.indexOf('<已登场角色>'))
+  assert.ok(hitText.indexOf('<已登场角色>') < hitText.indexOf('# 重要角色表'))
   const logs = (await callHost(host, 'logs', { limit: 100 })).entries
   assert.ok(logs.some(entry => entry.stage === 'inject' && entry.detail.includes('"characters":2')))
 
@@ -2482,7 +2511,7 @@ test('从导出 JSON 恢复表格快照：只覆盖非空表、保留纪要与�
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001'])
 
   const savesBefore = host.calls.saveTurnData.length
-  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...exported, version: 2 } }), /导入数据格式不受支持/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...exported, version: 3 } }), /导入数据格式不受支持/)
   await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...exported, importantCharacters: { rows: [{ name: '林默', is_absent: '可能' }] } } }), /只能是“是”或“否”/)
   await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { schema: 'shujuku-data-export', version: 1 } }), /没有可恢复的表格快照/)
   await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: null }), /导入数据无效/)
@@ -2980,7 +3009,7 @@ test('数据注入设置：默认全开，按人物卡保存并在同卡切换�
   const initial = await callHost(host, 'injection-settings', { gameId: GAME })
   assert.equal(initial.available, true)
   assert.deepEqual(initial.tables.map(table => [table.key, table.label, table.locked, table.inject]), [
-    ['chronicle', '纪要表', true, true],
+    ['chronicle', '纪要表与大总结', true, true],
     ['globalState', '全局数据表', false, true],
     ['protagonist', '主角信息表', false, true],
     ['options', '选项表', false, true],
@@ -3007,7 +3036,7 @@ test('数据注入设置：默认全开，按人物卡保存并在同卡切换�
   for (const part of ['# 主角信息表', '# 选项表', '# 主角技能表', '# 背包物品表', '# 任务与事件表', '<已登场角色>', '# 重要角色表', '沈砚', '林默', '茶馆掌柜']) {
     assert.ok(!after.includes(part), `关闭后不应注入 ${part}`)
   }
-  for (const part of ['# 全局数据表', '旧城区·茶馆', '<已发生的事件概览>', '<记忆回溯>', '注入设置测试']) {
+  for (const part of ['# 全局数据表', '旧城区·茶馆', '<记忆回溯>', '注入设置测试']) {
     assert.ok(after.includes(part), `仍应注入 ${part}`)
   }
   assert.equal((await callHost(host, 'read', { gameId: GAME })).protagonist.char_name, '沈砚')
@@ -3120,4 +3149,370 @@ test('数据注入设置只影响正文附带：关闭的表仍参与整理上�
   const afterReset = await callHost(host, 'read', { gameId: GAME })
   assert.equal(afterReset.protagonist.char_name, '沈砚')
   assert.equal(afterReset.importantCharacters.rows.length, 2)
+})
+
+test('运行门控：前台压缩必须为 off 且宿主具备历史窗口接口，否则不读取、不整理、不注入、不裁剪历史', async () => {
+  for (const mode of ['manual', 'rounds', 'percent']) {
+    const host = createFakeHost({ compactionMode: mode })
+    const status = await callHost(host, 'host-status')
+    assert.equal(status.allowed, false)
+    assert.match(status.reason, /不是「关闭」/)
+    await assert.rejects(callHost(host, 'read', { gameId: GAME }), /不是「关闭」/)
+    assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+    assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+    assert.equal(host.calls.runTask.length, 0)
+  }
+
+  const noContext = createFakeHost({ contextCompaction: false })
+  let status = await callHost(noContext, 'host-status')
+  assert.equal(status.allowed, false)
+  assert.match(status.reason, /上下文压缩模式查询接口/)
+  await assert.rejects(callHost(noContext, 'read', { gameId: GAME }), /上下文压缩模式查询接口/)
+
+  const noWindow = createFakeHost({ historyWindow: false })
+  status = await callHost(noWindow, 'host-status')
+  assert.equal(status.allowed, false)
+  assert.match(status.reason, /正文历史窗口接口/)
+  assert.equal(noWindow.historyWindowDef, null)
+  await assert.rejects(callHost(noWindow, 'read', { gameId: GAME }), /正文历史窗口接口/)
+
+  const broken = createFakeHost()
+  broken.tavern.getContextCompaction = async () => { throw new Error('context read failed') }
+  status = await callHost(broken, 'host-status')
+  assert.equal(status.allowed, false)
+  assert.match(status.reason, /无法确认/)
+  await assert.rejects(callHost(broken, 'read', { gameId: GAME }), /无法确认/)
+
+  const host = createFakeHost()
+  assert.equal(host.historyWindowDef.name, 'classic-story-history')
+  assert.deepEqual(await callHost(host, 'host-status'), { allowed: true, reason: '' })
+  assert.deepEqual(await callHost(host, 'classic-settings'), {
+    ok: true, recentChronicleRows: 15, historyRounds: 5,
+  })
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 5)
+  assert.deepEqual(await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 20, historyRounds: 0 } }), {
+    ok: true, recentChronicleRows: 20, historyRounds: 0,
+  })
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 0)
+  await assert.rejects(callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 0 } }), /必须是 1–200/)
+  await assert.rejects(callHost(host, 'set-classic-settings', { patch: { historyRounds: 101 } }), /必须是 0–100/)
+  await assert.rejects(callHost(host, 'set-classic-settings', { patch: { historyRounds: '5' } }), /必须是 0–100/)
+  assert.equal(host.pluginDataState.value.classicSettings.recentChronicleRows, 20)
+
+  host.setCompactionMode('manual')
+  status = await callHost(host, 'host-status')
+  assert.equal(status.allowed, false)
+  assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+})
+
+test('经典大总结：达到可见窗口后才允许追加，增量保存并只隐藏写入前可见纪要，新行可见且可继续整理', async () => {
+  const host = createFakeHost()
+  assert.deepEqual(await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2, historyRounds: 3 } }), {
+    ok: true, recentChronicleRows: 2, historyRounds: 3,
+  })
+  host.addTurn('第二轮正文：茶馆见闻。', 'v1', '进茶馆')
+  const early = []
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    const rejected = await tool.execute(completeSubmission(
+      [fields(2, { summary: '早交总结' }), fields(2, { summary: '第二条' })],
+      { big_summary: '还不允许的阶段总结' },
+    ))
+    early.push(rejected)
+    const ok = await tool.execute(completeSubmission([
+      fields(1, { summary: '第一条概览' }),
+      fields(2, { summary: '第二条概览' }),
+    ]))
+    early.push(ok)
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 2, throughTurn: 2 })
+  assert.equal(early[0].ok, false)
+  assert.match(early[0].error, /未达到经典窗口 2 条/)
+  assert.equal(early[1].ok, true)
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(row => row.code_index), ['AM0001', 'AM0002'])
+  assert.deepEqual(view.bigSummaries, [])
+  assert.deepEqual(view.hiddenRowIds, [])
+
+  host.addTurn('第三轮正文：新人物登场。', 'v1', '继续')
+  let secondPrompt = ''
+  host.setRunTask(async input => {
+    secondPrompt = input.prompt
+    const tool = input.tools[0]
+    const empty = await tool.execute({ rows: [fields(3, { summary: '第三条概览' })], big_summary: '   ' })
+    assert.equal(empty.ok, false)
+    assert.match(empty.error, /big_summary 不能为空/)
+    const ok = await tool.execute({ rows: [fields(3, { summary: '第三条概览' })], big_summary: '阶段总结一：茶馆线索完整归档。' })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
+  assert.ok(secondPrompt.includes('当前可见纪要共 2 条，近期窗口阈值是 2 条'))
+  assert.ok(secondPrompt.includes('尚无大总结'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows.map(row => row.code_index), ['AM0001', 'AM0002', 'AM0003'])
+  assert.deepEqual(view.bigSummaries, [{ row_id: 1, summary_text: '阶段总结一：茶馆线索完整归档。' }])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002'])
+  let text = await host.turnSectionDef.text({ gameId: GAME, turn: 4 })
+  assert.ok(text.includes('<大总结>\n| 总结 |\n|---|\n| 阶段总结一：茶馆线索完整归档。 |\n</大总结>'))
+  assert.ok(text.includes('第三条概览'))
+  assert.ok(text.includes('第3条记'))
+  assert.ok(!text.includes('第一条概览') && !text.includes('第1条记'))
+  assert.ok(!text.includes('第二条概览') && !text.includes('第2条记'))
+
+  // 追加式存储：总结只存当轮新增行，不在后续轮重存整表；隐藏状态单独完整记录。
+  const secondRecord = host.records.find(record => record.turn === 3)
+  assert.equal(secondRecord.data.tables.classicSummary.additions.length, 1)
+  assert.equal(secondRecord.data.tables.classicSummary.additions[0].row_id, 1)
+  assert.deepEqual(secondRecord.data.tables.classicState.hiddenRowIds, ['AM0001', 'AM0002'])
+  assert.equal(host.records.find(record => record.turn === 2).data.tables?.classicSummary, undefined)
+
+  // 未达阈值时不新增大总结：新行保持可见，已有总结不变，隐藏列表不扩大。
+  host.addTurn('第四轮正文：新人物继续交谈。', 'v1', '追问')
+  let thirdPrompt = ''
+  host.setRunTask(async input => {
+    thirdPrompt = input.prompt
+    const ok = await input.tools[0].execute({ rows: [fields(4, { summary: '第四条概览' })] })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.ok(!thirdPrompt.includes('第一条概览') && !thirdPrompt.includes('第二条概览'))
+  assert.ok(thirdPrompt.includes('第三条概览'))
+  assert.ok(thirdPrompt.includes('阶段总结一：茶馆线索完整归档。'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.bigSummaries.map(row => row.row_id), [1])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002'])
+  assert.equal(view.rows.length, 4)
+  assert.equal(host.records.find(record => record.turn === 4).data.tables?.classicSummary, undefined)
+
+  // 再次达阈值时追加第二条，隐藏此前可见的第三、四条；同样不重复保存旧总结行。
+  host.addTurn('第五轮正文：离开茶馆。', 'v1', '离开')
+  host.setRunTask(async input => {
+    const ok = await input.tools[0].execute({ rows: [fields(5, { summary: '第五条概览' })], big_summary: '阶段总结二：离开茶馆后的新线索。' })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.bigSummaries, [
+    { row_id: 1, summary_text: '阶段总结一：茶馆线索完整归档。' },
+    { row_id: 2, summary_text: '阶段总结二：离开茶馆后的新线索。' },
+  ])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002', 'AM0003', 'AM0004'])
+  assert.equal(host.records.find(record => record.turn === 5).data.tables.classicSummary.additions.length, 1)
+  assert.equal(host.records.find(record => record.turn === 5).data.tables.classicSummary.additions[0].row_id, 2)
+  text = await host.turnSectionDef.text({ gameId: GAME, turn: 6 })
+  assert.ok(text.includes('阶段总结一：茶馆线索完整归档。'))
+  assert.ok(text.includes('阶段总结二：离开茶馆后的新线索。'))
+  assert.ok(text.includes('第五条概览'))
+  assert.ok(!text.includes('第三条概览') && !text.includes('第四条概览'))
+
+  // 单条编辑/删除纪要只动纪要，不改大总结与隐藏状态。
+  await callHost(host, 'update', { gameId: GAME, codeIndex: 'AM0003', patch: { summary: '第三条已编辑' } })
+  await callHost(host, 'delete', { gameId: GAME, codeIndex: 'AM0005' })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.bigSummaries.length, 2)
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002', 'AM0003', 'AM0004'])
+  assert.equal(view.rows.find(row => row.code_index === 'AM0003').summary, '第三条已编辑')
+  assert.equal(view.rows.some(row => row.code_index === 'AM0005'), false)
+})
+
+test('重置语义与单条大小：重置纪要清总结隐藏，重置数据库清全部但保留窗口设置；超大总结整次拒绝不截断', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 1, historyRounds: 2 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const ok = await input.tools[0].execute({ rows: [fields(3)], big_summary: '重置前的大总结。' })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.bigSummaries.length, 1)
+  assert.deepEqual(view.hiddenRowIds, ['AM0001'])
+
+  assert.deepEqual(await callHost(host, 'reset', { gameId: GAME }), { ok: true, cleared: 2, clearedRows: 2 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.deepEqual(view.bigSummaries, [])
+  assert.deepEqual(view.hiddenRowIds, [])
+  assert.equal(view.globalState.cur_time, '0407-10-20 09:00')
+
+  // 重置后重新建立经典状态，再验证重置数据库清空全部但保留窗口设置。
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第五轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const ok = await input.tools[0].execute({ rows: [fields(5)], big_summary: '数据库重置前总结。' })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.bigSummaries.length, 1)
+  const resetAll = await callHost(host, 'reset-database', { gameId: GAME })
+  assert.equal(resetAll.ok, true)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.rows, [])
+  assert.deepEqual(view.bigSummaries, [])
+  assert.deepEqual(view.hiddenRowIds, [])
+  assert.equal(view.globalState, null)
+  assert.deepEqual(await callHost(host, 'classic-settings'), { ok: true, recentChronicleRows: 1, historyRounds: 2 })
+
+  // 单条大总结不加字数上限，但写入仍受宿主单轮 64 KB 限制，超限整次拒绝且不截断、不写入。
+  host.addTurn('第六轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(6)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第七轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const ok = await input.tools[0].execute({ rows: [fields(7)], big_summary: '长'.repeat(70000) })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /超过宿主单轮 64 KB 存储上限/)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.bigSummaries, [])
+  assert.deepEqual(view.hiddenRowIds, [])
+  assert.equal(view.rows.some(row => row.code_index === 'AM0007'), false)
+})
+
+test('首次旧数据溢出：面板读取提示需确认，分块补总结后只隐藏较早溢出纪要并写入迁移标记', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 100 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(1), fields(2)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(3)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第四轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(4)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第五轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(5)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.equal(host.records.length, 4)
+
+  // 模拟旧版数据：没有迁移标记、没有任何大总结与隐藏状态，随后窗口降为 2。
+  const gameData = host.gameDataMap.get(GAME)
+  delete gameData.classicMemoryEpoch
+  host.gameDataMap.set(GAME, gameData)
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2 } })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 5)
+  assert.deepEqual(view.classicMigration, {
+    needed: true, overflowRows: 3, batches: 1, recentChronicleRows: 2,
+  })
+  await assert.rejects(callHost(host, 'summarize', { gameId: GAME }), /需先在面板确认补全大总结/)
+  assert.equal(host.calls.runTask.length, 4)
+
+  const backfillCalls = []
+  host.setRunTask(async input => {
+    backfillCalls.push(input)
+    return { text: '补总结一：前三轮旧纪要归档。' }
+  })
+  assert.deepEqual(await callHost(host, 'classic-backfill', { gameId: GAME }), {
+    ok: true, generated: 1, hiddenRows: 3, batches: 1,
+  })
+  assert.equal(backfillCalls.length, 1)
+  assert.equal(backfillCalls[0].taskName, 'classic-backfill')
+  assert.equal(backfillCalls[0].title, '补全大总结')
+  assert.equal(backfillCalls[0].turn, 5)
+  assert.ok(backfillCalls[0].prompt.includes('AM0001') && backfillCalls[0].prompt.includes('AM0003'))
+  assert.ok(!backfillCalls[0].prompt.includes('AM0004') && !backfillCalls[0].prompt.includes('AM0005'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.classicMigration, null)
+  assert.deepEqual(view.bigSummaries, [{ row_id: 1, summary_text: '补总结一：前三轮旧纪要归档。' }])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002', 'AM0003'])
+  assert.equal(view.rows.length, 5)
+  const injected = await host.turnSectionDef.text({ gameId: GAME, turn: 6 })
+  assert.ok(injected.includes('补总结一：前三轮旧纪要归档。'))
+  assert.ok(injected.includes('第4条记') && injected.includes('第5条记'))
+  assert.ok(!injected.includes('第1条记') && !injected.includes('第2条记') && !injected.includes('第3条记'))
+  assert.equal(host.gameDataMap.get(GAME).classicMemoryEpoch, 1)
+
+  // 迁移后正常整理可继续追加，行号接续，不重跑补总结。
+  host.addTurn('第六轮正文。', 'v1', '继续')
+  let normalPrompt = ''
+  host.setRunTask(async input => {
+    normalPrompt = input.prompt
+    const ok = await input.tools[0].execute({ rows: [fields(6)], big_summary: '阶段总结二：后续剧情。' })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.ok(normalPrompt.includes('第4条概览') && normalPrompt.includes('第5条概览'))
+  assert.ok(!normalPrompt.includes('第1条概览') && !normalPrompt.includes('第2条概览') && !normalPrompt.includes('第3条概览'))
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.bigSummaries.map(row => row.row_id), [1, 2])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002', 'AM0003', 'AM0004', 'AM0005'])
+  assert.deepEqual(await callHost(host, 'classic-backfill', { gameId: GAME }), {
+    ok: true, generated: 0, hiddenRows: 0, batches: 0,
+  })
+})
+
+test('导出导入 v2：带大总结与隐藏状态并覆盖旧经典状态，旧版 v1 保持原行为不改经典记忆', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 1 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(2, { summary: '原纪要一' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const ok = await input.tools[0].execute({ rows: [fields(3, { summary: '原纪要二' })], big_summary: '原大总结。' })
+    assert.equal(ok.ok, true)
+    return { text: 'ok' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  const before = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(before.bigSummaries, [{ row_id: 1, summary_text: '原大总结。' }])
+  assert.deepEqual(before.hiddenRowIds, ['AM0001'])
+
+  // 旧版 v1 导入：只恢复七张非纪要表，不改大总结、隐藏状态与纪要。
+  const legacy = {
+    schema: 'shujuku-data-export', version: 1,
+    globalState: { current_location: '旧版导入地点', cur_time: '0407-10-21 09:00', prev_scene_time: null, elapsed_time: '0分' },
+  }
+  assert.deepEqual(await callHost(host, 'restore-tables', { gameId: GAME, exported: legacy }), { ok: true, restored: 1 })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.globalState.current_location, '旧版导入地点')
+  assert.deepEqual(view.bigSummaries, [{ row_id: 1, summary_text: '原大总结。' }])
+  assert.deepEqual(view.hiddenRowIds, ['AM0001'])
+  assert.equal(view.rows.length, 2)
+
+  // v2 导入：替换大总结与隐藏状态，不改纪要行，可恢复为空列表。
+  const v2 = {
+    schema: 'shujuku-data-export', version: 2,
+    globalState: legacy.globalState,
+    protagonist: protagonist(),
+    bigSummaries: [{ row_id: 5, summary_text: '导入后的新大总结。' }, { row_id: 9, summary_text: '导入后的第二条总结。' }],
+    hiddenRowIds: ['AM0002'],
+  }
+  assert.deepEqual(await callHost(host, 'restore-tables', { gameId: GAME, exported: v2 }), {
+    ok: true, restored: 2, classicRestored: true,
+  })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(view.bigSummaries.map(row => [row.row_id, row.summary_text]), [[5, '导入后的新大总结。'], [9, '导入后的第二条总结。']])
+  assert.deepEqual(view.hiddenRowIds, ['AM0002'])
+  assert.deepEqual(view.rows.map(row => row.summary), ['原纪要一', '原纪要二'])
+  assert.equal(view.protagonist.char_name, '沈砚')
+  const injected = await host.turnSectionDef.text({ gameId: GAME, turn: 4 })
+  assert.ok(injected.includes('导入后的新大总结。'))
+  assert.ok(injected.includes('原纪要一')) // AM0001 重新可见
+  assert.ok(!injected.includes('原纪要二')) // AM0002 已隐藏
+
+  const savesBefore = host.calls.saveTurnData.length
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...v2, bigSummaries: undefined } }), /缺少大总结或隐藏纪要状态/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...v2, bigSummaries: [{ row_id: 1, summary_text: '   ' }] } }), /总结内容不能为空/)
+  await assert.rejects(callHost(host, 'restore-tables', { gameId: GAME, exported: { ...v2, hiddenRowIds: ['BAD'] } }), /编码无效/)
+  assert.equal(host.calls.saveTurnData.length, savesBefore)
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.bigSummaries[0].row_id, 5)
 })

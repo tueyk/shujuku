@@ -1,5 +1,5 @@
 // shujuku（龙血玄黄·数据库 DSH Tavern 移植）宿主侧入口。
-// 八张表的整理、编辑与查看，下一轮正文注入与按人物卡的注入开关。
+// 八张表的整理、编辑与查看，固定经典大总结记忆、正文历史窗口接入与按人物卡的注入开关。
 import { HANDLER_PREFIX, createChronicleService } from './lib/service.mjs'
 import { MAX_INJECTION_SECTIONS } from './lib/injection.mjs'
 
@@ -25,27 +25,42 @@ export function apply(ctx) {
     }
   }
 
-  registerHandle('read', async args => service.readView(args?.gameId))
-  registerHandle('summarize', async args => service.summarize(args?.gameId))
-  registerHandle('update', async args => service.updateRow(args?.gameId, args?.codeIndex, args?.patch))
-  registerHandle('delete', async args => service.deleteRow(args?.gameId, args?.codeIndex))
-  registerHandle('reset', async args => service.reset(args?.gameId))
-  registerHandle('reset-database', async args => service.resetDatabase(args?.gameId))
-  registerHandle('update-global', async args => service.updateGlobalState(args?.gameId, args?.patch))
-  registerHandle('update-protagonist', async args => service.updateProtagonistState(args?.gameId, args?.patch))
-  registerHandle('update-options', async args => service.updateOptionsState(args?.gameId, args?.patch))
-  registerHandle('update-skills', async args => service.updateSkillsState(args?.gameId, args?.rows))
-  registerHandle('update-inventory', async args => service.updateInventoryState(args?.gameId, args?.rows))
-  registerHandle('update-quests', async args => service.updateQuestsState(args?.gameId, args?.rows))
-  registerHandle('update-characters', async args => service.updateCharactersState(args?.gameId, args?.rows))
-  registerHandle('update-elapsed', async args => service.updateElapsedState(args?.gameId, args?.entryTurn, args?.elapsed_time))
-  registerHandle('calibrate-time', async args => service.calibrateTimeState(args?.gameId, args?.mode, args?.time))
-  registerHandle('restore-tables', async args => service.restoreTablesState(args?.gameId, args?.exported))
-  registerHandle('settings', async args => service.readSettings(args?.gameId))
-  registerHandle('set-auto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
-  registerHandle('injection-settings', async args => service.readInjectionSettings(args?.gameId))
-  registerHandle('set-injection', async args => service.setInjectionEnabled(args?.gameId, args?.table, args?.enabled))
-  registerHandle('logs', async args => service.readLogs({ limit: args?.limit }))
+  const registerGatedHandle = (route, handler) => registerHandle(route, async args => {
+    const status = await service.readHostStatus()
+    if (!status.allowed) {
+      const error = new Error(status.reason)
+      error.code = 'SHUJUKU_HOST_GATE'
+      throw error
+    }
+    return handler(args)
+  })
+
+  // 门控状态本身不加门控，面板据此决定是否显示被阻塞提示。
+  registerHandle('host-status', async () => service.readHostStatus())
+  registerGatedHandle('read', async args => service.readView(args?.gameId))
+  registerGatedHandle('summarize', async args => service.summarize(args?.gameId))
+  registerGatedHandle('classic-backfill', async args => service.backfillClassicMemory(args?.gameId))
+  registerGatedHandle('update', async args => service.updateRow(args?.gameId, args?.codeIndex, args?.patch))
+  registerGatedHandle('delete', async args => service.deleteRow(args?.gameId, args?.codeIndex))
+  registerGatedHandle('reset', async args => service.reset(args?.gameId))
+  registerGatedHandle('reset-database', async args => service.resetDatabase(args?.gameId))
+  registerGatedHandle('update-global', async args => service.updateGlobalState(args?.gameId, args?.patch))
+  registerGatedHandle('update-protagonist', async args => service.updateProtagonistState(args?.gameId, args?.patch))
+  registerGatedHandle('update-options', async args => service.updateOptionsState(args?.gameId, args?.patch))
+  registerGatedHandle('update-skills', async args => service.updateSkillsState(args?.gameId, args?.rows))
+  registerGatedHandle('update-inventory', async args => service.updateInventoryState(args?.gameId, args?.rows))
+  registerGatedHandle('update-quests', async args => service.updateQuestsState(args?.gameId, args?.rows))
+  registerGatedHandle('update-characters', async args => service.updateCharactersState(args?.gameId, args?.rows))
+  registerGatedHandle('update-elapsed', async args => service.updateElapsedState(args?.gameId, args?.entryTurn, args?.elapsed_time))
+  registerGatedHandle('calibrate-time', async args => service.calibrateTimeState(args?.gameId, args?.mode, args?.time))
+  registerGatedHandle('restore-tables', async args => service.restoreTablesState(args?.gameId, args?.exported))
+  registerGatedHandle('settings', async args => service.readSettings(args?.gameId))
+  registerGatedHandle('set-auto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
+  registerGatedHandle('classic-settings', async () => service.readClassicSettings())
+  registerGatedHandle('set-classic-settings', async args => service.setClassicSettings(args?.patch))
+  registerGatedHandle('injection-settings', async args => service.readInjectionSettings(args?.gameId))
+  registerGatedHandle('set-injection', async args => service.setInjectionEnabled(args?.gameId, args?.table, args?.enabled))
+  registerGatedHandle('logs', async args => service.readLogs({ limit: args?.limit }))
 
   if (typeof tavern.onTurnSettled === 'function') {
     try {
@@ -78,6 +93,17 @@ export function apply(ctx) {
         warn('注册数据注入失败:', error?.message || error)
         break
       }
+    }
+  }
+
+  if (tavern.capabilities?.historyWindow === 1 && typeof tavern.historyWindow === 'function') {
+    try {
+      tavern.historyWindow({
+        name: 'classic-story-history',
+        resolve: args => service.resolveHistoryWindow(args),
+      })
+    } catch (error) {
+      warn('注册正文历史窗口失败:', error?.message || error)
     }
   }
 

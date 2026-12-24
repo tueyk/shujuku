@@ -165,7 +165,7 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
     assert.ok(textOf(tree).includes('当前数据已复制。'))
     const exported = JSON.parse(copied)
     assert.equal(exported.schema, 'shujuku-data-export')
-    assert.equal(exported.version, 1)
+    assert.equal(exported.version, 2)
     assert.equal(exported.gameId, 'g1')
     assert.equal(exported.turn, 4)
     assert.equal(exported.coveredThrough, 4)
@@ -399,7 +399,7 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   // 重置纪要：二次确认后调用 reset，成功提示并恢复空态
   buttonByLabel(tree, '重置本局纪要').props.onClick()
   tree = harness.render(render)
-  assert.ok(textOf(tree).includes('将清空本局当前剧情线的全部纪要和整理进度'))
+    assert.ok(textOf(tree).includes('将清空本局当前剧情线的全部纪要、大总结、隐藏状态和整理进度'))
   await buttonByLabel(tree, '确认重置').props.onClick()
   await settle()
   assert.ok(calls.some(call => call.route === 'shujuku/reset' && call.args.gameId === 'g1'))
@@ -1072,8 +1072,8 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   const firstCardIndex = allNodes.findIndex(el => el.props?.className === 'sj-global')
   const autoIndex = allNodes.findIndex(el => el.props?.className === 'sj-auto')
   assert.ok(confirmIndex >= 0 && confirmIndex < firstCardIndex && confirmIndex < autoIndex, '重置二次确认应紧跟顶部操作区，位于卡片与自动整理设置之前')
-  assert.ok(text.includes('将清空本局当前剧情线的全部表格与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
-  assert.ok(text.includes('聊天正文、其它对局、其它分支、每轮自动整理设置与按人物卡的附带设置不受影响'))
+    assert.ok(text.includes('将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
+  assert.ok(text.includes('聊天正文、其它对局、其它分支、每轮自动整理设置、经典窗口与按人物卡的附带设置不受影响'))
   await buttonByLabel(tree, '确认重置数据库').props.onClick()
   await settle()
   assert.deepEqual(calls.filter(call => call.route === 'shujuku/reset-database').map(call => call.args), [{ gameId: 'g1' }])
@@ -1194,4 +1194,209 @@ test('client.js Panel：未绑定人物卡时展示原因，全部保持勾选�
   assert.equal(inputs.length, 2)
   assert.ok(inputs.every(input => input.props.checked === true && input.props.disabled === true))
   harness.unmount()
+})
+
+test('client.js Panel：运行门控不通过时只显示阻塞提示，不读取数据或设置', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  const reason = 'DSH Tavern 的剧情前台压缩模式不是「关闭」，本插件不运行。请先把前台压缩设为关闭。'
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      calls.push(route)
+      if (route === 'shujuku/host-status') return { allowed: false, reason }
+      throw new Error(`门控未通过不应调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  assert.ok(text.includes('数据库'))
+  assert.ok(text.includes(reason))
+  assert.ok(!text.includes('读取中…'))
+  assert.deepEqual(calls, ['shujuku/host-status'])
+  harness.unmount()
+})
+
+test('client.js Panel：经典窗口可保存，大总结只读展示，已归纳纪要标记，补总结需确认后调用', async () => {
+  const { harness, Panel, window: moduleWindow } = loadPanelModule()
+  const view = fullView()
+  view.rows.push({
+    code_index: 'AM0002', time_span: '0407-10-20 10:30 ~ 0407-10-20 11:00', location: '城东·诊所',
+    summary: '诊所探访', chronicle_text: '主角前往城东诊所见到林默并询问旧案。'.repeat(14),
+  })
+  view.bigSummaries = [{ row_id: 1, summary_text: '旧阶段总结：茶馆与诊所线索。' }]
+  view.hiddenRowIds = ['AM0001']
+  view.classicMigration = { needed: true, overflowRows: 3, batches: 2, recentChronicleRows: 2 }
+  view.coveredThrough = 2
+  const calls = []
+  let classic = { recentChronicleRows: 2, historyRounds: 5 }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args === undefined ? undefined : structuredClone(args) })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, ...classic }
+      if (route === 'shujuku/set-classic-settings') {
+        classic = { ...classic, ...args.patch }
+        return { ok: true, ...classic }
+      }
+      if (route === 'shujuku/classic-backfill') return { ok: true, generated: 2, hiddenRows: 3, batches: 2 }
+      if (route === 'shujuku/injection-settings') {
+        return { available: false, reason: '当前对局未绑定人物卡，保持全部注入。', tables: [] }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  let text = textOf(tree)
+  assert.ok(text.includes('经典记忆窗口'))
+  assert.ok(text.includes('当前生效：可见纪要窗口 2 条，保留最近正文 5 轮。'))
+  assert.ok(text.includes('大总结（只读，1 条）'))
+  assert.ok(text.includes('旧阶段总结：茶馆与诊所线索。'))
+  assert.ok(text.includes('已归纳'))
+  assert.ok(text.includes('确认补全大总结（2 批）'))
+  assert.ok(text.includes('首次使用固定经典模式需分 2 批调用后台模型补全大总结'))
+  const inputs = elementsOf(tree).filter(el => el.type === 'input' && el.props?.['data-classic-setting'])
+  assert.equal(inputs.length, 2)
+  const recentInput = inputs.find(el => el.props['data-classic-setting'] === 'recentChronicleRows')
+  const roundsInput = inputs.find(el => el.props['data-classic-setting'] === 'historyRounds')
+  assert.equal(recentInput.props.value, '2')
+  assert.equal(roundsInput.props.value, '5')
+  recentInput.props.onChange({ target: { value: '8' } })
+  roundsInput.props.onChange({ target: { value: '0' } })
+  tree = harness.render(render)
+  await buttonByLabel(tree, '保存经典设置').props.onClick()
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const saveCall = calls.find(call => call.route === 'shujuku/set-classic-settings')
+  assert.deepEqual(saveCall.args, { patch: { recentChronicleRows: 8, historyRounds: 0 } })
+  text = textOf(tree)
+  assert.ok(text.includes('经典记忆窗口已保存'))
+  assert.ok(text.includes('当前生效：可见纪要窗口 8 条，保留最近正文 0 轮。'))
+
+  // 输入非法时不调用宿主
+  const savesBefore = calls.filter(call => call.route === 'shujuku/set-classic-settings').length
+  tree = harness.render(render)
+  const recentAgain = elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-classic-setting'] === 'recentChronicleRows')
+  recentAgain.props.onChange({ target: { value: '0' } })
+  tree = harness.render(render)
+  await buttonByLabel(tree, '保存经典设置').props.onClick()
+  for (let i = 0; i < 2; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  assert.ok(textOf(tree).includes('可见纪要窗口必须是 1–200 的整数。'))
+  assert.equal(calls.filter(call => call.route === 'shujuku/set-classic-settings').length, savesBefore)
+
+  moduleWindow.confirm = () => true
+  tree = harness.render(render)
+  await buttonByLabel(tree, '确认补全大总结（2 批）').props.onClick()
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const backfillCall = calls.find(call => call.route === 'shujuku/classic-backfill')
+  assert.deepEqual(backfillCall.args, { gameId: 'g1' })
+  assert.ok(textOf(tree).includes('已补全 2 条大总结，隐藏 3 条已归纳纪要。'))
+  harness.unmount()
+})
+
+test('client.js Panel：导出 JSON v2 带大总结与隐藏状态，导入 v2 可传回并提示恢复经典记忆', async () => {
+  const { harness, Panel, window: moduleWindow } = loadPanelModule()
+  const view = fullView()
+  view.bigSummaries = [{ row_id: 1, summary_text: '只读总结内容。' }]
+  view.hiddenRowIds = ['AM0001']
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args === undefined ? undefined : structuredClone(args) })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
+      if (route === 'shujuku/restore-tables') return { ok: true, restored: 1, classicRestored: true }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  moduleWindow.confirm = () => true
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let copied = ''
+  let clipboardText = ''
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, writable: true,
+    value: {
+      clipboard: {
+        async writeText(value) { copied = value },
+        async readText() { return clipboardText },
+      },
+    },
+  })
+  try {
+    await buttonByLabel(tree, '复制数据').props.onClick()
+    tree = harness.render(render)
+    const exported = JSON.parse(copied)
+    assert.equal(exported.version, 2)
+    assert.deepEqual(exported.bigSummaries, [{ row_id: 1, summary_text: '只读总结内容。' }])
+    assert.deepEqual(exported.hiddenRowIds, ['AM0001'])
+    assert.deepEqual(exported.rows.map(row => row.code_index), ['AM0001'])
+
+    clipboardText = JSON.stringify({
+      schema: 'shujuku-data-export', version: 2, gameId: 'g1',
+      globalState: structuredClone(view.globalState),
+      bigSummaries: [{ row_id: 7, summary_text: '导入总结。' }],
+      hiddenRowIds: ['AM0001'],
+    })
+    await buttonByLabel(tree, '导入表格').props.onClick()
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+    const restore = calls.find(call => call.route === 'shujuku/restore-tables')
+    assert.ok(restore)
+    assert.equal(restore.args.exported.version, 2)
+    assert.deepEqual(restore.args.exported.bigSummaries, [{ row_id: 7, summary_text: '导入总结。' }])
+    assert.deepEqual(restore.args.exported.hiddenRowIds, ['AM0001'])
+    assert.ok(textOf(tree).includes('已恢复 1 张表及大总结与隐藏状态（未改纪要）。'))
+
+    // v2 缺少经典字段时拒绝且不调用宿主
+    clipboardText = JSON.stringify({
+      schema: 'shujuku-data-export', version: 2, gameId: 'g1',
+      globalState: structuredClone(view.globalState),
+    })
+    await buttonByLabel(tree, '导入表格').props.onClick()
+    for (let i = 0; i < 2; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+    assert.ok(textOf(tree).includes('导出数据缺少大总结或隐藏纪要状态。'))
+    assert.equal(calls.filter(call => call.route === 'shujuku/restore-tables').length, 1)
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+    harness.unmount()
+  }
 })
