@@ -96,6 +96,12 @@ window.__ModuleLoader__.load({
 
     const call = (ui, path, args) => ui.callHost(`${PLUGIN}/${path}`, args)
     const messageOf = error => String(error?.message || error || '操作失败')
+    // 宿主重启或更新期间，HTTP/WS 可能短暂断开或尚未重新挂载 shujuku 处理函数。只读调用自动重试，
+    // 写入动作不重试，避免重复执行；重试耗尽仍失败时由运行门控显示阻塞提示和“重新检查”。
+    const TRANSIENT_READ_RETRY_DELAYS = [200, 400, 800, 1200, 1600]
+    const waitForRetry = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const isTransientReadError = error => /Failed to fetch|fetch failed|NetworkError|Load failed|network\s*error|ECONN(?:REFUSED|RESET)|socket hang up|other side closed|UND_ERR_SOCKET|Service Unavailable|Bad Gateway|Gateway Timeout|没有(?:找到|名为).*?(?:插件|处理函数|shujuku)|未找到.*?(?:插件|处理函数)|插件未加载|插件处理函数/i.test(messageOf(error))
+    const isTransientGateReason = reason => /无法确认|未提供|无法连接|尚未加载|插件未加载|暂不运行/.test(String(reason || ''))
     const formatLogTime = entry => {
       const date = new Date(entry?.at)
       return Number.isNaN(date.getTime()) ? String(entry?.at || '') : date.toLocaleTimeString('zh-CN', { hour12: false })
@@ -116,6 +122,16 @@ window.__ModuleLoader__.load({
 
     function Panel({ ui, gameId }) {
       const mountedRef = React.useRef(true)
+      const callRead = React.useCallback(async (path, args) => {
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            return await call(ui, path, args)
+          } catch (error) {
+            if (!isTransientReadError(error) || attempt >= TRANSIENT_READ_RETRY_DELAYS.length) throw error
+            await waitForRetry(TRANSIENT_READ_RETRY_DELAYS[attempt])
+          }
+        }
+      }, [ui])
       const [view, setView] = React.useState(null)
       const [loading, setLoading] = React.useState(true)
       const [error, setError] = React.useState('')
@@ -164,14 +180,14 @@ window.__ModuleLoader__.load({
       const loadLogs = React.useCallback(async () => {
         setLogsBusy(true)
         try {
-          const result = await call(ui, 'logs', { limit: 100 })
+          const result = await callRead('logs', { limit: 100 })
           if (mountedRef.current) setLogs(Array.isArray(result?.entries) ? result.entries : [])
         } catch {
           // 日志读取失败不打断面板主流程
         } finally {
           if (mountedRef.current) setLogsBusy(false)
         }
-      }, [ui])
+      }, [callRead])
 
       const loadSettings = React.useCallback(async () => {
         if (!gameId) {
@@ -182,7 +198,7 @@ window.__ModuleLoader__.load({
           return
         }
         try {
-          const result = await call(ui, 'settings', { gameId })
+          const result = await callRead('settings', { gameId })
           if (mountedRef.current) {
             setAutoSummarize(result?.autoSummarize === true)
             setAutoLoaded(true)
@@ -190,7 +206,7 @@ window.__ModuleLoader__.load({
         } catch {
           if (mountedRef.current) setAutoLoaded(false)
         }
-      }, [ui, gameId])
+      }, [callRead, gameId])
 
       const loadInjectionSettings = React.useCallback(async () => {
         if (!gameId) {
@@ -198,7 +214,7 @@ window.__ModuleLoader__.load({
           return
         }
         try {
-          const result = await call(ui, 'injection-settings', { gameId })
+          const result = await callRead('injection-settings', { gameId })
           if (!mountedRef.current) return
           if (result && Array.isArray(result.tables)) {
             setInjectionSettings({
@@ -217,11 +233,11 @@ window.__ModuleLoader__.load({
         } catch {
           if (mountedRef.current) setInjectionSettings(null)
         }
-      }, [ui, gameId])
+      }, [callRead, gameId])
 
       const loadClassicSettings = React.useCallback(async () => {
         try {
-          const result = await call(ui, 'classic-settings')
+          const result = await callRead('classic-settings')
           if (!mountedRef.current) return
           if (result && Number.isSafeInteger(result.recentChronicleRows) && Number.isSafeInteger(result.historyRounds)) {
             setClassicSettings({
@@ -238,29 +254,54 @@ window.__ModuleLoader__.load({
         } catch {
           if (mountedRef.current) setClassicSettings(null)
         }
-      }, [ui])
+      }, [callRead])
 
       const syncHostGate = React.useCallback(async () => {
-        let status = null
-        try {
-          status = await call(ui, 'host-status')
-        } catch {
-          // 旧宿主或测试壳未提供本路由时保持原有读取；服务端仍会按运行门控拒绝操作。
-        }
-        if (status && status.allowed === false) {
-          const next = {
-            allowed: false,
-            reason: typeof status.reason === 'string' ? status.reason : '当前不满足运行条件。',
-          }
+        const reject = reason => {
+          const next = { allowed: false, reason }
           if (mountedRef.current) {
             setHostGate(prev => (prev?.allowed === next.allowed && prev?.reason === next.reason ? prev : next))
           }
           return false
         }
-        if (mountedRef.current) {
-          setHostGate(prev => (prev?.allowed === true && prev?.reason === '' ? prev : { allowed: true, reason: '' }))
+        for (let attempt = 0; ; attempt += 1) {
+          const lastAttempt = attempt >= TRANSIENT_READ_RETRY_DELAYS.length
+          let status = null
+          let failure = null
+          try {
+            status = await call(ui, 'host-status')
+          } catch (error) {
+            failure = error
+          }
+          if (failure) {
+            if (isTransientReadError(failure) && !lastAttempt) {
+              await waitForRetry(TRANSIENT_READ_RETRY_DELAYS[attempt])
+              continue
+            }
+            return reject(isTransientReadError(failure)
+              ? '暂时无法连接酒馆插件服务，请稍候点击「重新检查」；若持续出现，请重启酒馆。'
+              : '无法确认酒馆运行条件，请点击「重新检查」。')
+          }
+          if (!status || typeof status.allowed !== 'boolean') {
+            if (!lastAttempt) {
+              await waitForRetry(TRANSIENT_READ_RETRY_DELAYS[attempt])
+              continue
+            }
+            return reject('无法确认酒馆运行条件，请点击「重新检查」。')
+          }
+          if (status.allowed === false) {
+            const reason = typeof status.reason === 'string' && status.reason ? status.reason : '当前不满足运行条件。'
+            if (isTransientGateReason(reason) && !lastAttempt) {
+              await waitForRetry(TRANSIENT_READ_RETRY_DELAYS[attempt])
+              continue
+            }
+            return reject(reason)
+          }
+          if (mountedRef.current) {
+            setHostGate(prev => (prev?.allowed === true && prev?.reason === '' ? prev : { allowed: true, reason: '' }))
+          }
+          return true
         }
-        return true
       }, [ui])
 
       const load = React.useCallback(async (options = {}) => {
@@ -274,7 +315,7 @@ window.__ModuleLoader__.load({
         }
         if (!silent) setLoading(true)
         try {
-          const next = await call(ui, 'read', { gameId })
+          const next = await callRead('read', { gameId })
           if (!mountedRef.current) return
           setView(next)
           setError('')
@@ -288,7 +329,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (mountedRef.current) setLoading(false)
         }
-      }, [ui, gameId, loadLogs, syncHostGate])
+      }, [callRead, gameId, loadLogs, syncHostGate])
 
       React.useEffect(() => {
         setEditing(null)

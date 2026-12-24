@@ -128,6 +128,7 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
     apiVersion: 2,
     registerPanel(definition) { panel = definition },
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push(route)
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
@@ -268,6 +269,7 @@ test('client.js Panel：七张非纪要表的手工编辑保存分别调用正�
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
@@ -332,6 +334,7 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(currentView)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -423,6 +426,7 @@ test('client.js Panel：读取失败展示错误并自动展开日志，不崩�
   const ui = {
     apiVersion: 2,
     async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') throw new Error('读取失败：模拟错误')
       if (route === 'shujuku/logs') return { entries: [{ seq: 1, at: '2026-12-23T06:00:00.000Z', level: 'error', stage: 'read', message: '模拟日志错误' }] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
@@ -448,6 +452,7 @@ test('client.js Panel：整理失败、保存失败与删除失败时展示错�
   const ui = {
     apiVersion: 2,
     async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push(route)
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
@@ -519,6 +524,7 @@ test('client.js Panel：角色索引离场/空简介格式，以及剪贴板不�
   const ui = {
     apiVersion: 2,
     async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
@@ -568,6 +574,7 @@ test('client.js Panel：从剪贴板导入表格需确认，取消不调用，�
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -640,6 +647,7 @@ test('client.js Panel：导入表格的剪贴板不可用、JSON 无效、格式
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args })
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -706,6 +714,7 @@ test('client.js Panel：代码计时全局表只保存地点与经过时间，�
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -795,6 +804,7 @@ test('client.js Panel：代码计时可校准当前时间或整体平移基线�
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -879,6 +889,7 @@ test('client.js Panel：主角与重要角色可切换/编辑年龄锚点，清�
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -958,6 +969,7 @@ test('client.js Panel：自动整理开启后定时刷新后台结果，编辑�
   const ui = {
     apiVersion: 2,
     async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') {
         reads += 1
         return structuredClone(snapshot)
@@ -1042,6 +1054,7 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
@@ -1108,6 +1121,7 @@ test('client.js Panel：按人物卡展示附带开关，切换调用 set-inject
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       calls.push({ route, args: structuredClone(args) })
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
@@ -1166,6 +1180,7 @@ test('client.js Panel：未绑定人物卡时展示原因，全部保持勾选�
   const ui = {
     apiVersion: 2,
     async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
@@ -1447,5 +1462,94 @@ test('client.js Panel：宿主压缩模式在打开期间变化，刷新后切�
   assert.ok(textOf(tree).includes('全局数据表'))
   assert.ok(!textOf(tree).includes(gateReason))
   assert.ok(calls.filter(call => call.route === 'shujuku/read').length >= 2)
+  harness.unmount()
+})
+
+test('client.js Panel：打开时宿主重启或处理函数尚未挂载导致 Failed to fetch/没有名为，自动重试后完整加载，不显示半截错误', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  const attempts = { status: 0, read: 0, logs: 0, settings: 0, injection: 0, classic: 0 }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') {
+        attempts.status += 1
+        if (attempts.status === 1) throw new Error('没有名为 shujuku/host-status 的插件处理函数（插件未加载，或宿主侧没有调用 tavern.handle 注册）')
+        if (attempts.status === 2) return { allowed: false, reason: '当前宿主未提供正文历史窗口接口，请更新 DSH Tavern；本插件不运行。' }
+        return { allowed: true, reason: '' }
+      }
+      if (route === 'shujuku/read') {
+        attempts.read += 1
+        if (attempts.read === 1) throw new Error('没有名为 shujuku/read 的插件处理函数（插件未加载）')
+        if (attempts.read === 2) throw new TypeError('Failed to fetch')
+        return structuredClone(view)
+      }
+      if (route === 'shujuku/logs') {
+        attempts.logs += 1
+        if (attempts.logs === 1) throw new TypeError('Failed to fetch')
+        return { entries: [] }
+      }
+      if (route === 'shujuku/settings') {
+        attempts.settings += 1
+        if (attempts.settings === 1) throw new TypeError('Failed to fetch')
+        return { autoSummarize: false }
+      }
+      if (route === 'shujuku/injection-settings') {
+        attempts.injection += 1
+        if (attempts.injection === 1) throw new TypeError('Failed to fetch')
+        return { available: false, reason: '当前对局未绑定人物卡，保持全部注入。', tables: [] }
+      }
+      if (route === 'shujuku/classic-settings') {
+        attempts.classic += 1
+        if (attempts.classic === 1) throw new TypeError('Failed to fetch')
+        return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 40))
+    tree = harness.render(render)
+    const current = textOf(tree)
+    if (current.includes('茶馆会面')
+      && current.includes('当前生效：可见纪要窗口 15 条，保留最近正文 5 轮。')
+      && !current.includes('尚未读取到')) break
+  }
+  const text = textOf(tree)
+  assert.ok(attempts.status >= 3)
+  assert.ok(attempts.read >= 3)
+  assert.ok(text.includes('茶馆会面'))
+  assert.ok(text.includes('当前生效：可见纪要窗口 15 条，保留最近正文 5 轮。'))
+  assert.ok(!text.includes('Failed to fetch'))
+  assert.ok(!text.includes('尚未读取到当前经典设置'))
+  assert.ok(!text.includes('尚未读取到设置'))
+  assert.ok(!text.includes('重新检查'))
+  harness.unmount()
+})
+
+test('client.js Panel：运行门控查询持续失败时不按旧版兜底放行，只显示未确认阻塞页且不读取业务数据', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      calls.push(route)
+      if (route === 'shujuku/host-status') throw new Error('未知桥接错误')
+      throw new Error(`门控未确认不应调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  assert.ok(text.includes('无法确认酒馆运行条件，请点击「重新检查」。'))
+  assert.ok(text.includes('重新检查'))
+  assert.deepEqual(calls, ['shujuku/host-status'])
   harness.unmount()
 })
