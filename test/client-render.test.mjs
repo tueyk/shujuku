@@ -1553,3 +1553,60 @@ test('client.js Panel：运行门控查询持续失败时不按旧版兜底放�
   assert.deepEqual(calls, ['shujuku/host-status'])
   harness.unmount()
 })
+
+test('client.js Panel 页签：默认显示纪要页签，点击页签只显示对应面板', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const mod = moduleDef.factory(name => {
+    assert.equal(name, 'react')
+    return harness.React
+  })
+  const { Panel } = mod.__test
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const tabsOf = () => elementsOf(tree).filter(el => el.props?.role === 'tab')
+  assert.deepEqual(tabsOf().map(textOf), ['纪要', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '偏好设置'])
+  const panelOf = id => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === id)
+  // 每个页签面板都存在，但同一时间只有一个 display:flex，其余 display:none
+  for (const id of ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.ok(panelOf(id), `应存在面板 ${id}`)
+  assert.equal(panelOf('notes').props.style.display, 'flex')
+  for (const id of ['tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.equal(panelOf(id).props.style.display, 'none')
+  assert.equal(tabsOf().find(el => el.props['data-tab'] === 'notes').props['aria-selected'], 'true')
+  assert.equal(tabsOf().find(el => el.props['data-tab'] === 'tables').props['aria-selected'], 'false')
+
+  // 切到「数据表」：原页签隐藏，新页签显示并标记为选中
+  tabsOf().find(el => el.props['data-tab'] === 'tables').props.onClick()
+  tree = harness.render(render)
+  assert.equal(panelOf('tables').props.style.display, 'flex')
+  assert.equal(panelOf('notes').props.style.display, 'none')
+  assert.equal(tabsOf().find(el => el.props['data-tab'] === 'tables').props['aria-selected'], 'true')
+  assert.equal(tabsOf().find(el => el.props['data-tab'] === 'notes').props['aria-selected'], 'false')
+  assert.ok(tabsOf().find(el => el.props['data-tab'] === 'tables').props.className.includes('sj-tab-active'))
+
+  // 逐个切到其余页签，确认各自面板可见
+  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'notes']) {
+    tabsOf().find(el => el.props['data-tab'] === id).props.onClick()
+    tree = harness.render(render)
+    assert.equal(panelOf(id).props.style.display, 'flex', `页签 ${id} 面板应可见`)
+    for (const other of ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) {
+      if (other !== id) assert.equal(panelOf(other).props.style.display, 'none', `页签 ${other} 面板应隐藏`)
+    }
+  }
+  harness.unmount()
+})

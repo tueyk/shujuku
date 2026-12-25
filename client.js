@@ -7,6 +7,15 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const PLUGIN = 'shujuku'
     const PANEL_ID = 'chronicle'
+    const PANEL_TABS = [
+      { id: 'notes', label: '纪要' },
+      { id: 'tables', label: '数据表' },
+      { id: 'custom', label: '自定义表' },
+      { id: 'template', label: '模板' },
+      { id: 'update', label: '更新配置' },
+      { id: 'locks', label: '表格锁定' },
+      { id: 'settings', label: '偏好设置' },
+    ]
 
     const CSS = `
 .sj-panel {
@@ -22,6 +31,18 @@ window.__ModuleLoader__.load({
   box-sizing: border-box; color: var(--sj-ink); font-size: 13px; line-height: 1.6;
 }
 .sj-panel * { box-sizing: border-box; }
+.sj-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 9px; border: 1px solid var(--sj-border); background: var(--sj-surface); }
+.sj-tab {
+  appearance: none; border: 1px solid transparent; background: transparent; color: var(--sj-muted);
+  font: inherit; font-size: 12px; line-height: 1.3; padding: 4px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+}
+.sj-tab:hover { color: var(--sj-ink); }
+.sj-tab.sj-tab-active {
+  color: var(--sj-accent); font-weight: 600;
+  background: color-mix(in srgb, var(--sj-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--sj-accent) 32%, var(--sj-border));
+}
+.sj-tab-panel { display: flex; flex-direction: column; gap: 10px; }
 .sj-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .sj-head-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .sj-title { font-size: 15px; font-weight: 600; }
@@ -192,6 +213,7 @@ window.__ModuleLoader__.load({
       const [updateDrafts, setUpdateDrafts] = React.useState({ autoUpdateThreshold: '1', autoUpdateFrequency: '1', updateBatchSize: '2' })
       const [updateBusy, setUpdateBusy] = React.useState(false)
       const [updateEditing, setUpdateEditing] = React.useState(false)
+      const [activeTab, setActiveTab] = React.useState('notes')
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -415,6 +437,7 @@ window.__ModuleLoader__.load({
         setUpdateDrafts({ autoUpdateThreshold: '1', autoUpdateFrequency: '1', updateBatchSize: '2' })
         setUpdateBusy(false)
         setUpdateEditing(false)
+        setActiveTab('notes')
         let cancelled = false
         const init = async () => {
           const allowed = await syncHostGate()
@@ -1695,6 +1718,14 @@ window.__ModuleLoader__.load({
                   onClick: onBackfillClassic,
                 }, backfillBusy ? '正在补全…' : `确认补全大总结（${view.classicMigration.batches} 批）`)))
           : null,
+        h('div', { className: 'sj-tabs', role: 'tablist', 'aria-label': '数据库页签' },
+          PANEL_TABS.map(tab => h('button', {
+            key: tab.id, type: 'button', role: 'tab', 'data-tab': tab.id,
+            'aria-selected': activeTab === tab.id ? 'true' : 'false',
+            className: `sj-tab${activeTab === tab.id ? ' sj-tab-active' : ''}`,
+            onClick: () => setActiveTab(tab.id),
+          }, tab.label))),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'settings', role: 'tabpanel', style: { display: activeTab === 'settings' ? 'flex' : 'none' } },
         h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
           h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。DSH Tavern 的剧情前台压缩模式为「关闭」时本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),
@@ -1742,6 +1773,8 @@ window.__ModuleLoader__.load({
                   table.locked ? h('span', { className: 'sj-inject-lock' }, '固定') : null))),
               injectionBusy ? h('div', { className: 'sj-inject-hint' }, '正在保存…') : null)
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'template', role: 'tabpanel', style: { display: activeTab === 'template' ? 'flex' : 'none' } },
         view
           ? h('div', { className: 'sj-inject' },
               h('div', { className: 'sj-inject-title' }, `模板（${gameTemplateMode === 'inherit' ? '本局继承全局' : (gameTemplateMode === 'preset' ? `本局指定预设「${gameTemplatePreset}」` : '本局单独覆盖')}）`),
@@ -1778,6 +1811,8 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: onSaveTemplatePreset }, templateBusy ? '处理中…' : '另存为全局预设'),
                 h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: templateBusy, onClick: onSaveTemplateOverride }, '保存为本局覆盖')))
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'update', role: 'tabpanel', style: { display: activeTab === 'update' ? 'flex' : 'none' } },
         view
           ? h('div', { className: 'sj-inject' },
               h('div', { className: 'sj-inject-title' }, '更新配置'),
@@ -1805,6 +1840,8 @@ window.__ModuleLoader__.load({
               h('div', { className: 'sj-inject-hint' },
                 `每表节奏：${templateSheets.map(sheet => `${sheet.name}（${sheet.update?.auto === false ? '不自动' : '自动'}，每 ${sheet.update?.frequency ?? 1} 楼，跳 ${sheet.update?.skipFloors ?? 0} 楼）`).join('；') || '无'}`))
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'locks', role: 'tabpanel', style: { display: activeTab === 'locks' ? 'flex' : 'none' } },
         view
           ? h('div', { className: 'sj-inject' },
               h('div', { className: 'sj-inject-title' }, '表格锁定'),
@@ -1832,8 +1869,10 @@ window.__ModuleLoader__.load({
                         h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: lockBusy || summarizing || saving, onClick: () => onUnlock(sheetKey, item.scope, item.rowId, item.col) }, '解锁')))
                     })))
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'custom', role: 'tabpanel', style: { display: activeTab === 'custom' ? 'flex' : 'none' } },
         view && customSheets.length > 0
-          ? h('div', { className: 'sj-list', style: { marginTop: '10px' } },
+          ? h('div', { className: 'sj-list' },
               customSheets.map(sheet => {
                 const rows = Array.isArray(customTables?.[sheet.key]?.rows) ? customTables[sheet.key].rows : []
                 const isEditing = customEditing === sheet.key
@@ -1879,6 +1918,11 @@ window.__ModuleLoader__.load({
                               : null)))))
               }))
           : null,
+        template && customSheets.length === 0
+          ? h('div', { className: 'sj-box' }, '当前模板没有自定义表。可在「模板」页签的模板 JSON 的 sheets 中加入自定义表并保存。')
+          : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'notes', role: 'tabpanel', style: { display: activeTab === 'notes' ? 'flex' : 'none' } },
         view
           ? h('div', { className: 'sj-global' },
               h('div', { className: 'sj-global-title' }, `大总结（只读，${bigSummaries.length} 条）`),
@@ -1888,6 +1932,8 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-global-value', style: { whiteSpace: 'pre-wrap' } }, row.summary_text)))
                 : h('div', { className: 'sj-global-empty' }, '尚无大总结。'))
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'tables', role: 'tabpanel', style: { display: activeTab === 'tables' ? 'flex' : 'none' } },
         view
           ? h('div', { className: 'sj-global' },
               editing === '__global__' && globalDraft
@@ -2244,6 +2290,8 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'sj-global-value' }, `${character.brief_intro || '重要角色'}${character.gender_age ? `｜${character.gender_age}` : ''}${character.key_items ? `｜持有：${character.key_items}` : ''}`))))
                       : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。')))
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'update', role: 'tabpanel', style: { display: activeTab === 'update' ? 'flex' : 'none' } },
         h('label', { className: 'sj-auto' },
           h('input', {
             type: 'checkbox', checked: autoSummarize,
@@ -2259,6 +2307,8 @@ window.__ModuleLoader__.load({
                     ? '每轮结束自动整理，开启时会补整理待整理剧情；完成后自动刷新面板，失败不自动重试，可查看调试日志或手动整理。'
                     : '默认关闭；开启后会补整理待整理剧情，并在每轮结束自动调用后台模型整理新增剧情。')
                 : '尚未读取到设置，可点「刷新」重试。'))),
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'notes', role: 'tabpanel', style: { display: activeTab === 'notes' ? 'flex' : 'none' } },
         loading
           ? h('div', { className: 'sj-empty' }, '读取中…')
           : rows.length === 0
@@ -2316,6 +2366,7 @@ window.__ModuleLoader__.load({
                                 }, deleting ? '删除中…' : '确认删除')))
                           : null))
               })),
+        ),
         h('div', { className: 'sj-logs' },
           h('div', { className: 'sj-logs-head' },
             h('button', {
