@@ -19,6 +19,24 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 - 注入内容按固定经典模式：六张表（全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表）的最新数据放在 `<最新数据与记录>` 中；当前可见纪要正文全部常驻在 `<记忆回溯>`（不再提供索引，也不靠编码索引关键词触发），隐藏的已归纳纪要不注入；全部大总结常驻在 `<大总结>`；重要角色表提供常驻 `<已登场角色>` 索引（姓名、一句话介绍）与按姓名关键词触发的重要角色明细。空表、空行、空数据库不注入；关闭某表时，该表的数据块、对应索引与逐行明细一起不注入；纪要与大总结固定注入。最近保留原文与对应纪要正文/大总结属于独立记忆层，同一事件可能语义重叠；这是有意保留的冗余，不把纪要/大总结伪装成聊天楼层，也不做跨层去重。
 - 关键词仅在玩家本轮输入及最近两轮可见正文与输入中匹配重要角色姓名（姓名按逗号拆分，并支持括号前的简称）。
 
+## 模板、自定义表与更新配置
+
+- 模板：在系统八张默认表之外，可按模板增加自定义表并调整每张表的名称、顺序与更新配置。系统八表字段固定（纪要、全局数据、主角、选项、主角技能、背包、任务与事件、重要角色）；自定义表按模板定义列名与初始行，可增删改行，每格为文本（≤1000 字），行带稳定 `__rowId` 供锁定与引用；最多 16 张自定义表、每表 30 列、200 行。模板为自定精简格式（`{version:1, sheets:[...]}`），不兼容上游模板 JSON，不含 SQLite/DDL。
+- 模板作用域三层：全局预设库存插件数据（`shujukuTemplateLibrary`：`activePreset` 当前全局默认 + `presets` 预设库；「默认模板」为内置不可覆盖、不可删除）；对局数据 `template` 记录 `mode`：`inherit` 继承全局当前默认、`preset` 固定指定某个预设、`override` 本局单独覆盖一份模板快照。面板可另存为本局覆盖、另存为全局预设、设为全局默认、本局指定预设或改回继承。
+- 模板切换：按同名表、同名列（先按列标识、再按列名）把当前对局的自定义表数据映射到新模板；新增列留空；新出现的自定义表使用模板初始行；被移除的自定义表需二次确认后从当前视图消失（数据仍留在旧轮快照，回退到旧轮仍可读）。切换在最新按轮记录上写入迁移后的自定义表，保留系统八表数据不动。系统八表与已保存的正文明细不经模板改写。
+- 自定义表数据随按轮记录保存（信封内 `customTables` 键，按表 `{rows:[...]}`），随剧情线回退/分支生效；注入时非空自定义表附在 `<最新数据与记录>` 内；模型整理时可选提交 `custom_tables`（每表提交完整行数组，保留 `__rowId`），未提交沿用旧值或初始行。当前版本未把自定义表纳入 v2 复制/下载/导入；模板预设、模板选择、锁定与更新配置也不随 v2 导出携带。
+- 更新配置（全局，存插件数据 `updateSettings`）：`autoUpdateThreshold` 自动更新阈值（1–1000 楼，默认 1）、`autoUpdateFrequency` 更新频率（1–1000 楼，默认 1）、`updateBatchSize` 批大小（1–50 楼，默认 2）。楼号与 DSH Tavern 界面一致：只数可见助手正文楼层，开场白为第 1 楼，用户输入不占号；内部轮次 `turn` 仍只做读写定位。每张表的配置在模板的 `update` 字段：`auto`（默认 true，是否参与自动整理）、`frequency`（1–1000，默认 1）、`skipFloors`（0–1000，默认 0，忽略最近多少楼）。自动整理时一张表在“上次更新之后新增可见楼数减去跳过楼数 ≥ max(阈值, 频率, 该表 frequency, 1)”时到期；未到期的表即使模型提交了也不会被改写。
+- 手动整理可选表：面板「更新配置」勾选，存对局数据 `manualSelectedTables`（表标识数组；空数组 = 整理全部表）。手动整理只写入所选表，其余表沿用原值（选表不含纪要时不会新增纪要）；自动整理始终按每表配置执行，不受手动选表影响。全选或未勾选时一次整理全部表，纪要覆盖续接已有 `coveredThrough`。
+- 分批与进度：自动整理把上次整理进度之后新增的可见楼层按 `updateBatchSize` 切成多个批次，在同一次整理调用内依次调用后台模型（每批提示词只带本批剧情），最后统一写入一条最新轮按轮记录（`chronicle` 累积本批全部新增行，`updateMeta.floors` 记录每表更新到的可见楼层）。同一次整理内任一批校验失败则整次不写入。手动整理一次处理全部待整理楼层，不分批。
+- 更新已启用代码计时时，各表按自己的到期情况取模型提交或沿用旧值；全局数据表未到期而其它表到期时，不会重算时间。
+
+## 表格锁定
+
+- 锁存在对局数据 `locks`（按模板表标识存 `{rows, cols, cells}`）：行锁用稳定行标识（系统多行表为业务主键名：技能名、物品名、任务名、角色姓名、纪要编码索引；对象型表全局/主角/选项填 `*` 代表整表；自定义表为行的 `__rowId`）；列锁用字段标识（对象/多行表为字段键，自定义表为列标识）；单元格锁为 `[行标识, 列标识]`。
+- 锁按对局保存，不随回退、分叉、重生成变化。重置本局纪要/数据库不清除锁、模板选择与更新配置。
+- 自动整理（手动与自动）时：碰到锁定目标被改写、删除，把锁定目标恢复为原值（行锁恢复整行，列锁恢复该列已有值，单元格锁恢复该格；被删的行/列恢复），其余未锁改动照常保存；被恢复的目标写入整理日志（stage=lock）并在汇总结果 `lockedReverted` 中列出。锁不阻止新增行、新增列。
+- 手工编辑：纪要编辑/删除、全局/主角/选项/技能/背包/任务/角色/自定义表的当前最新快照编辑，以及导入表格，只要改动落在已锁定的行/列/单元格上就整次拒绝并提示先解锁；未触及锁定目标的手工修改正常保存。
+
 ## 代码托管时间与年龄
 
 - 全局状态记录含 `time_mode:'managed'`、`baseline_time`、`current_location`、`cur_time`、`prev_scene_time`、`elapsed_time`。首次建立时间状态提交 `baseline_time`+地点+经过时间；之后每轮 `global_state` 必填且只提交 `current_location`、`elapsed_time`。代码按 `cur_time = (prev_scene_time || baseline_time) + elapsed_time` 计算并校验；`prev_scene_time` 取上一轮可见快照 `cur_time`。模型不提交/修改 `cur_time`、`prev_scene_time`、`baseline_time`。
@@ -43,10 +61,19 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 ## 存储与接口
 
 - 按轮数据：仅纪要时保存旧 `chronicle-delta`；多表保存 `{version:2, kind:'shujuku-data', tables:{...}}`（≤64 KB/轮）。经典记忆按轮追加存储：`classicSummary` 只保存当轮新增的大总结行（带清空标记，重置后在当轮继续追加），`classicState` 保存该轮更新后的完整隐藏编码索引，`classicMode` 保存本线经典初始化标记；读取按当前可见剧情线聚合，回退/分叉/换版本只读该线有效记录。重置以空/清空标记覆盖，不删原记录。日志仅进程内存 ≤120 条，不写文件。
-- 全局窗口设置存在插件自己的插件数据 `classicSettings` 中（与按人物卡的 `injection` 分开，保存时保留未知根字段）；按人物卡保存的注入设置存 `readPluginData` / `savePluginData`（宿主提供 `updatePluginData` 时优先原子更新），保存时保留其它根字段与其它人物卡条目；不写宿主文件或世界书。读取全局窗口设置失败时不使用默认 15/5：历史窗口返回“不限制”，整理、补总结与设置读取报错且不写状态。
+- 全局窗口设置存在插件自己的插件数据 `classicSettings` 中（与按人物卡的 `injection`、模板预设库 `shujukuTemplateLibrary`、全局更新配置 `updateSettings` 分开，保存时保留未知根字段）；按人物卡保存的注入设置存 `readPluginData` / `savePluginData`（宿主提供 `updatePluginData` 时优先原子更新），保存时保留其它根字段与其它人物卡条目；不写宿主文件或世界书。读取全局窗口设置失败时不使用默认 15/5：历史窗口返回“不限制”，整理、补总结与设置读取报错且不写状态。
+- 对局数据（`readGameData`/`saveGameData`）保存自动整理开关 `autoSummarize`、模板选择 `template`、锁 `locks`、手动整理选表 `manualSelectedTables`。按轮记录信封新增可选键 `customTables`（自定义表行数据）与 `updateMeta`（每表更新到的可见楼层 `floors`）；旧的只有 `chronicle` 的按轮记录格式不变，首轮/老数据缺少这些键时按无自定义表、未记录楼层处理。
 - 浏览器面板不依赖 npm：`client.js` 通过 `window.__ModuleLoader__.load` 挂载 React；宿主入口 `index.mjs` 注册 `read/summarize/classic-backfill/update/delete/reset/reset-database/settings/set-auto/classic-settings/set-classic-settings/injection-settings/set-injection/logs/host-status`、`update-global/update-protagonist/update-options/update-skills/update-inventory/update-quests/update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 与多段 `turnSection`、`historyWindow`、`onTurnSettled`。宿主 `tavern.handle` 只允许小写字母、数字及 `. _ : / -`。
+- 模板/锁定/更新配置接口：`templates`（返回全局模板库、当前对局生效模板及其来源模式）、`save-template-preset`、`delete-template-preset`、`set-active-template`、`set-game-template`（返回被移除/新增/继承的表名）、`update-custom-table`、`update-config`、`set-update-settings`、`set-manual-tables`、`locks`、`set-lock`、`save-locks`。这些接口都受运行门控约束。
 - 需要宿主插件接口 v8，且开放按轮分页（`turnDataPage`）、压缩状态查询（`contextCompaction`）、正文历史窗口（`historyWindow`）与可读取插件数据（`readPluginData` 读全局经典设置；缺失或读取失败时按上条处理）；按卡注入设置另需 `getGameCardId` 与 `readPluginData` / `savePluginData`（有 `updatePluginData` 时优先），缺失或对局未绑定人物卡时保持全部注入。历史窗口与压缩运行前提见上；全部实际运行还需宿主已发布对应接口实现。
-- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/classic.mjs` 固定经典模式纯逻辑（全局窗口、大总结增量、隐藏状态、补总结计划与解析）；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/injection.mjs` 表级注入开关、渲染与分段；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
+- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/classic.mjs` 固定经典模式纯逻辑（全局窗口、大总结增量、隐藏状态、补总结计划与解析）；`lib/templates.mjs` 模板/自定义表/锁定/更新配置纯逻辑；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/injection.mjs` 表级注入开关、渲染与分段；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
+
+## 已知限制（模板、锁定、更新配置）
+
+- 模板编辑目前只有面板里的 JSON 编辑框与输入预设名，没有逐列的可视化建表向导；自定义表数据不进 v2 剪贴板/下载导出。
+- 模板切换只迁移自定义表按同名表/同名列的行数据，不保留已移除表的当前视图历史，也不做跨模板的不同名列自动对齐；系统八表字段、行主键与校验固定不变。
+- 锁定只覆盖插件自己的整理与面板手工编辑/导入，不防护宿主侧直接改存档或其它插件；自定义表当前无「复制数据/导入表格」通道，锁同样用于校验其手工编辑与模型整理。
+- 更新配置的分组同批、上下文深度、SQL 模板、按 token 阈值未纳入本期；自定义表不显示按人物卡注入开关（始终随 `<最新数据与记录>` 注入），也不参与世界书导出。
 
 ## 开发与测试
 

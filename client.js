@@ -82,6 +82,12 @@ window.__ModuleLoader__.load({
   font: inherit; font-size: 12px; line-height: 1.5;
 }
 .sj-textarea { min-height: 90px; resize: vertical; white-space: pre-wrap; }
+.sj-template-json { min-height: 130px; resize: vertical; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.sj-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--sj-border); border-radius: 8px; font-size: 12px; }
+.sj-row .sj-label { min-width: 68px; }
+.sj-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
+.sj-check-row label { display: inline-flex; align-items: center; gap: 4px; }
+.sj-check-row input { accent-color: var(--sj-accent); margin: 0; }
 .sj-logs { margin-top: 2px; border-top: 1px solid var(--sj-border); padding-top: 8px; }
 .sj-logs-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .sj-linkbtn { appearance: none; border: 0; background: transparent; color: var(--sj-muted); font: inherit; font-size: 12px; cursor: pointer; padding: 2px 0; text-align: left; }
@@ -171,6 +177,21 @@ window.__ModuleLoader__.load({
       const [classicDrafts, setClassicDrafts] = React.useState({ recentChronicleRows: '15', historyRounds: '5' })
       const [classicBusy, setClassicBusy] = React.useState(false)
       const [backfillBusy, setBackfillBusy] = React.useState(false)
+      const [templatesInfo, setTemplatesInfo] = React.useState(null)
+      const [templateDraft, setTemplateDraft] = React.useState('')
+      const [templateEditing, setTemplateEditing] = React.useState(false)
+      const [templateNameDraft, setTemplateNameDraft] = React.useState('')
+      const [templateBusy, setTemplateBusy] = React.useState(false)
+      const [customEditing, setCustomEditing] = React.useState(null)
+      const [customDraft, setCustomDraft] = React.useState(null)
+      const [lockSheet, setLockSheet] = React.useState('')
+      const [lockScope, setLockScope] = React.useState('row')
+      const [lockRow, setLockRow] = React.useState('')
+      const [lockCol, setLockCol] = React.useState('')
+      const [lockBusy, setLockBusy] = React.useState(false)
+      const [updateDrafts, setUpdateDrafts] = React.useState({ autoUpdateThreshold: '1', autoUpdateFrequency: '1', updateBatchSize: '2' })
+      const [updateBusy, setUpdateBusy] = React.useState(false)
+      const [updateEditing, setUpdateEditing] = React.useState(false)
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -255,6 +276,19 @@ window.__ModuleLoader__.load({
           if (mountedRef.current) setClassicSettings(null)
         }
       }, [callRead])
+
+      const loadTemplates = React.useCallback(async () => {
+        if (!gameId) {
+          if (mountedRef.current) setTemplatesInfo(null)
+          return
+        }
+        try {
+          const result = await callRead('templates', { gameId })
+          if (mountedRef.current) setTemplatesInfo(result || null)
+        } catch {
+          if (mountedRef.current) setTemplatesInfo(null)
+        }
+      }, [callRead, gameId])
 
       const syncHostGate = React.useCallback(async () => {
         const reject = reason => {
@@ -366,6 +400,21 @@ window.__ModuleLoader__.load({
         setClassicDrafts({ recentChronicleRows: '15', historyRounds: '5' })
         setClassicBusy(false)
         setBackfillBusy(false)
+        setTemplatesInfo(null)
+        setTemplateDraft('')
+        setTemplateEditing(false)
+        setTemplateNameDraft('')
+        setTemplateBusy(false)
+        setCustomEditing(null)
+        setCustomDraft(null)
+        setLockSheet('')
+        setLockScope('row')
+        setLockRow('')
+        setLockCol('')
+        setLockBusy(false)
+        setUpdateDrafts({ autoUpdateThreshold: '1', autoUpdateFrequency: '1', updateBatchSize: '2' })
+        setUpdateBusy(false)
+        setUpdateEditing(false)
         let cancelled = false
         const init = async () => {
           const allowed = await syncHostGate()
@@ -378,10 +427,11 @@ window.__ModuleLoader__.load({
           loadSettings()
           loadInjectionSettings()
           loadClassicSettings()
+          loadTemplates()
         }
         void init()
         return () => { cancelled = true }
-      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, syncHostGate])
+      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, loadTemplates, syncHostGate])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const hiddenRowIds = Array.isArray(view?.hiddenRowIds) ? view.hiddenRowIds : []
@@ -408,6 +458,29 @@ window.__ModuleLoader__.load({
       }
       const currentFloor = Number(view?.currentFloor) || floorOf(currentTurn)
       const coveredFloor = Number(view?.coveredFloor) || (coveredThrough > 0 ? floorOf(coveredThrough) : 0)
+      const template = view?.template ?? null
+      const templateJson = template ? JSON.stringify(template, null, 2) : ''
+      const templateSheets = Array.isArray(template?.sheets) ? template.sheets : []
+      const customSheets = templateSheets.filter(sheet => sheet && sheet.builtin === false)
+      const locks = view?.locks && typeof view.locks === 'object' && !Array.isArray(view.locks) ? view.locks : {}
+      const customTables = view?.customTables && typeof view.customTables === 'object' && !Array.isArray(view.customTables) ? view.customTables : {}
+      const updateSettings = view?.updateSettings || { autoUpdateThreshold: 1, autoUpdateFrequency: 1, updateBatchSize: 2 }
+      const manualSelectedTables = Array.isArray(view?.manualSelectedTables) ? view.manualSelectedTables : []
+      const gameTemplateMode = view?.templateInfo?.mode || 'inherit'
+      const gameTemplatePreset = view?.templateInfo?.presetName || ''
+
+      React.useEffect(() => {
+        if (!templateEditing && templateJson) setTemplateDraft(templateJson)
+      }, [templateJson, templateEditing])
+
+      React.useEffect(() => {
+        if (updateEditing) return
+        setUpdateDrafts({
+          autoUpdateThreshold: String(updateSettings.autoUpdateThreshold),
+          autoUpdateFrequency: String(updateSettings.autoUpdateFrequency),
+          updateBatchSize: String(updateSettings.updateBatchSize),
+        })
+      }, [updateSettings.autoUpdateThreshold, updateSettings.autoUpdateFrequency, updateSettings.updateBatchSize, updateEditing])
 
       // 自动整理在后台完成后自动拉取最新纪要、表格与时间记录（编辑或确认期间暂停）。
       React.useEffect(() => {
@@ -442,7 +515,11 @@ window.__ModuleLoader__.load({
         try {
           const result = await call(ui, 'summarize', { gameId })
           if (!mountedRef.current) return
-          setNotice(result?.added > 0 ? `已新增 ${result.added} 条纪要。` : (result?.message || '没有新的剧情需要整理。'))
+          const partialSelection = (view?.manualSelectedTables || []).length > 0
+          const reverted = Array.isArray(result?.lockedReverted) ? result.lockedReverted.length : 0
+          setNotice(`${result?.added > 0
+            ? `已新增 ${result.added} 条纪要。`
+            : (result?.message || (partialSelection ? '已更新所选表（未新增纪要）。' : '没有新的剧情需要整理。'))}${reverted > 0 ? `有 ${reverted} 处锁定内容已恢复原值。` : ''}`)
           await load({ silent: true })
           loadLogs()
         } catch (err) {
@@ -1062,12 +1139,192 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const runTemplateCall = async (path, args, fallbackConfirm) => {
+        try {
+          return await call(ui, path, args)
+        } catch (err) {
+          const message = messageOf(err)
+          if (fallbackConfirm && typeof window !== 'undefined' && typeof window.confirm === 'function' && message.includes('确认')) {
+            if (!window.confirm(message)) return { cancelled: true }
+            return await call(ui, path, { ...args, confirm: true })
+          }
+          throw err
+        }
+      }
+
+      const withBusy = async (setter, work) => {
+        setter(true)
+        setError('')
+        setNotice('')
+        try {
+          await work()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setter(false)
+        }
+      }
+
+      const onSaveTemplateOverride = () => withBusy(setTemplateBusy, async () => {
+        let parsed
+        try {
+          parsed = JSON.parse(templateDraft)
+        } catch {
+          throw new Error('模板内容不是有效的 JSON。')
+        }
+        const result = await call(ui, 'set-game-template', { gameId, mode: 'override', template: parsed })
+        if (!mountedRef.current) return
+        setTemplateEditing(false)
+        setNotice(`已把当前模板保存为本局覆盖（${result?.template?.sheets?.length ?? 0} 张表）。`)
+        await load({ silent: true })
+        await loadTemplates()
+        loadLogs()
+      })
+
+      const onSaveTemplatePreset = () => withBusy(setTemplateBusy, async () => {
+        const name = templateNameDraft.trim()
+        if (!name) throw new Error('请先填写模板名称。')
+        let parsed
+        try {
+          parsed = JSON.parse(templateDraft)
+        } catch {
+          throw new Error('模板内容不是有效的 JSON。')
+        }
+        await call(ui, 'save-template-preset', { name, template: parsed, activate: false })
+        if (!mountedRef.current) return
+        setTemplateEditing(false)
+        setTemplateNameDraft('')
+        setNotice(`已保存模板预设「${name}」。`)
+        await loadTemplates()
+        loadLogs()
+      })
+
+      const onSwitchGameTemplate = (mode, presetName = '') => withBusy(setTemplateBusy, async () => {
+        const result = await runTemplateCall('set-game-template', { gameId, mode, presetName }, true)
+        if (result?.cancelled) {
+          setNotice('已取消切换模板。')
+          return
+        }
+        if (!mountedRef.current) return
+        setTemplateEditing(false)
+        setCustomEditing(null)
+        const modeText = mode === 'inherit' ? '继承全局' : (mode === 'preset' ? `指定预设「${presetName}」` : '本局覆盖')
+        setNotice(`已切换模板：${modeText}${result?.dropped?.length ? `；已移除表：${result.dropped.join('、')}` : ''}。`)
+        await load({ silent: true })
+        await loadTemplates()
+        loadLogs()
+      })
+
+      const onSetActivePreset = name => withBusy(setTemplateBusy, async () => {
+        await call(ui, 'set-active-template', { name })
+        if (!mountedRef.current) return
+        setNotice(`全局默认模板已设为「${name}」，继承全局的对局下次读取时使用它。`)
+        await load({ silent: true })
+        await loadTemplates()
+      })
+
+      const onDeleteTemplatePreset = name => withBusy(setTemplateBusy, async () => {
+        const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`删除模板预设「${name}」？使用它的对局会回到继承全局。`)
+          : false
+        if (!confirmed) {
+          setNotice('已取消删除模板预设。')
+          return
+        }
+        await call(ui, 'delete-template-preset', { name })
+        if (!mountedRef.current) return
+        setNotice(`已删除模板预设「${name}」。`)
+        await load({ silent: true })
+        await loadTemplates()
+      })
+
+      const startCustomEdit = sheet => {
+        if (summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode) return
+        const rows = Array.isArray(customTables?.[sheet.key]?.rows) ? customTables[sheet.key].rows : []
+        setCustomEditing(sheet.key)
+        setCustomDraft(rows.map(row => ({ ...row })))
+        setError('')
+        setNotice('')
+      }
+
+      const updateCustomDraft = (index, key, value) => {
+        setCustomDraft(prev => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)))
+      }
+
+      const onSaveCustomTable = () => withBusy(setSaving, async () => {
+        if (!customEditing) return
+        await call(ui, 'update-custom-table', { gameId, tableKey: customEditing, rows: customDraft || [] })
+        if (!mountedRef.current) return
+        setNotice('自定义表已保存。')
+        setCustomEditing(null)
+        setCustomDraft(null)
+        await load({ silent: true })
+        loadLogs()
+      })
+
+      const onSetLock = locked => withBusy(setLockBusy, async () => {
+        const sheetKey = lockSheet || templateSheets[0]?.key || ''
+        if (!sheetKey) throw new Error('当前模板没有可锁定的表。')
+        await call(ui, 'set-lock', { gameId, sheetKey, scope: lockScope, rowId: lockRow.trim(), col: lockCol.trim(), locked })
+        if (!mountedRef.current) return
+        setNotice(locked ? '已锁定。模型后续整理碰到锁定内容会恢复原值。' : '已解除锁定。')
+        if (!locked) {
+          setLockRow('')
+          setLockCol('')
+        }
+        await load({ silent: true })
+        loadLogs()
+      })
+
+      const onUnlock = (sheetKey, scope, rowId, col) => withBusy(setLockBusy, async () => {
+        await call(ui, 'set-lock', { gameId, sheetKey, scope, rowId, col, locked: false })
+        if (!mountedRef.current) return
+        setNotice('已解除锁定。')
+        await load({ silent: true })
+      })
+
+      const onSetLockFor = (sheet, scope, rowId, col) => withBusy(setLockBusy, async () => {
+        await call(ui, 'set-lock', { gameId, sheetKey: sheet, scope, rowId, col, locked: true })
+        if (!mountedRef.current) return
+        setNotice(`已锁定 ${scope === 'row' ? '该行' : '该内容'}。`)
+        await load({ silent: true })
+      })
+
+      const onSaveUpdateSettings = () => withBusy(setUpdateBusy, async () => {
+        const patch = {
+          autoUpdateThreshold: Number(updateDrafts.autoUpdateThreshold),
+          autoUpdateFrequency: Number(updateDrafts.autoUpdateFrequency),
+          updateBatchSize: Number(updateDrafts.updateBatchSize),
+        }
+        const saved = await call(ui, 'set-update-settings', { patch })
+        if (!mountedRef.current) return
+        setUpdateEditing(false)
+        setNotice(`更新配置已保存：自动阈值 ${saved.autoUpdateThreshold} 楼，频率 ${saved.autoUpdateFrequency} 楼，每批最多 ${saved.updateBatchSize} 楼。`)
+        await load({ silent: true })
+        loadLogs()
+      })
+
+      const onToggleManualTable = key => withBusy(setLockBusy, async () => {
+        const selected = manualSelectedTables.includes(key)
+          ? manualSelectedTables.filter(item => item !== key)
+          : [...manualSelectedTables, key]
+        await call(ui, 'set-manual-tables', { gameId, sheetKeys: selected })
+        if (!mountedRef.current) return
+        setNotice(selected.length ? `手动整理只更新选中的表（${selected.length} 张）；全不选时整理全部表。` : '已改回整理全部表。')
+        await load({ silent: true })
+      })
+
       const onRefresh = () => {
         if (!gameId || loading || summarizing || saving || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
         load({ silent: true })
         loadLogs()
         loadInjectionSettings()
         loadClassicSettings()
+        loadTemplates()
       }
 
       const retryHostGate = async () => {
@@ -1084,6 +1341,7 @@ window.__ModuleLoader__.load({
         loadSettings()
         loadInjectionSettings()
         loadClassicSettings()
+        loadTemplates()
         if (logsOpen) loadLogs()
       }
 
@@ -1483,6 +1741,143 @@ window.__ModuleLoader__.load({
                   h('span', null, table.label),
                   table.locked ? h('span', { className: 'sj-inject-lock' }, '固定') : null))),
               injectionBusy ? h('div', { className: 'sj-inject-hint' }, '正在保存…') : null)
+          : null,
+        view
+          ? h('div', { className: 'sj-inject' },
+              h('div', { className: 'sj-inject-title' }, `模板（${gameTemplateMode === 'inherit' ? '本局继承全局' : (gameTemplateMode === 'preset' ? `本局指定预设「${gameTemplatePreset}」` : '本局单独覆盖')}）`),
+              h('div', { className: 'sj-inject-hint' }, '模板决定表名、表顺序、自定义表与每表更新配置；系统八表字段固定。「全局预设」供所有对局选择默认，「本局」可继承、指定某个预设或单独覆盖。切换模板时同名表同名列的数据会保留，新增列留空、新增自定义表用模板初始行，移除的表需确认。'),
+              h('div', { className: 'sj-inject-hint' },
+                `全局默认预设：${templatesInfo?.activePreset || '默认模板'}；已有预设：${(templatesInfo?.presets || []).map(item => item.name).join('、') || '默认模板'}。`),
+              templatesInfo && Array.isArray(templatesInfo.presets)
+                ? templatesInfo.presets.filter(item => item.name !== '默认模板').map(item => h('div', { className: 'sj-row', key: item.name },
+                    h('span', { className: 'sj-label' }, item.name),
+                    h('span', { style: { flex: '1 1 auto', color: 'var(--sj-muted)' } }, `${item.template?.sheets?.length ?? 0} 张表`),
+                    h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onSetActivePreset(item.name) }, '设为全局默认'),
+                    h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onSwitchGameTemplate('preset', item.name) }, '本局使用'),
+                    h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onDeleteTemplatePreset(item.name) }, '删除')))
+                : null,
+              h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+                h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onSwitchGameTemplate('inherit') }, '本局改为继承全局')),
+              h('label', { className: 'sj-field' },
+                h('span', { className: 'sj-label' }, '另存为新的全局预设（名称）'),
+                h('input', { className: 'sj-input', value: templateNameDraft, disabled: templateBusy, placeholder: '例如：带人物志模板', onChange: event => setTemplateNameDraft(event.target.value) })),
+              h('label', { className: 'sj-field' },
+                h('span', { className: 'sj-label' }, '模板内容（JSON：自定义表、每表更新配置）'),
+                h('textarea', {
+                  className: 'sj-input sj-template-json', rows: 10, spellCheck: false,
+                  value: templateDraft, disabled: templateBusy || !template,
+                  onFocus: () => setTemplateEditing(true),
+                  onChange: event => { setTemplateEditing(true); setTemplateDraft(event.target.value) },
+                })),
+              h('div', { className: 'sj-inject-hint' }, '自定义表示例：{"key":"relations","name":"人物志","columns":[{"key":"name","name":"姓名"}],"initialRows":[]}；每表更新配置：update:{"auto":true,"frequency":1,"skipFloors":0}。'),
+              h('div', { className: 'sj-actions' },
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
+                  onClick: () => { setTemplateEditing(false); setTemplateDraft(templateJson); setNotice('已还原为当前生效模板。') },
+                }, '还原'),
+                h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: onSaveTemplatePreset }, templateBusy ? '处理中…' : '另存为全局预设'),
+                h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: templateBusy, onClick: onSaveTemplateOverride }, '保存为本局覆盖')))
+          : null,
+        view
+          ? h('div', { className: 'sj-inject' },
+              h('div', { className: 'sj-inject-title' }, '更新配置'),
+              h('div', { className: 'sj-inject-hint' }, '全局参数按可见助手正文楼层计（开场白第 1 楼、用户输入不占号）：每轮自动整理在新增楼数达到阈值时触发；频率为每累计多少楼整理一次；批大小限制一次交给模型的楼数。每张表是否参与自动更新、自己的频率与跳过最近几楼，写在模板的 update 字段里。'),
+              h('div', { className: 'sj-inject-grid' },
+                h('label', { className: 'sj-field' },
+                  h('span', { className: 'sj-label' }, '自动更新阈值（楼）'),
+                  h('input', { className: 'sj-input', type: 'number', min: 1, max: 1000, step: 1, value: updateDrafts.autoUpdateThreshold, disabled: updateBusy, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, autoUpdateThreshold: event.target.value })) } })),
+                h('label', { className: 'sj-field' },
+                  h('span', { className: 'sj-label' }, '更新频率（楼）'),
+                  h('input', { className: 'sj-input', type: 'number', min: 1, max: 1000, step: 1, value: updateDrafts.autoUpdateFrequency, disabled: updateBusy, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, autoUpdateFrequency: event.target.value })) } })),
+                h('label', { className: 'sj-field' },
+                  h('span', { className: 'sj-label' }, '批大小（楼）'),
+                  h('input', { className: 'sj-input', type: 'number', min: 1, max: 50, step: 1, value: updateDrafts.updateBatchSize, disabled: updateBusy || manualSelectedTables.length > 0, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, updateBatchSize: event.target.value })) } }))),
+              h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+                h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: updateBusy, onClick: onSaveUpdateSettings }, updateBusy ? '保存中…' : '保存更新配置')),
+              h('div', { className: 'sj-inject-hint' }, '手动整理只更新勾选的表（不勾任何表时整理全部表）：'),
+              h('div', { className: 'sj-check-row' },
+                templateSheets.map(sheet => h('label', { key: sheet.key },
+                  h('input', {
+                    type: 'checkbox', checked: manualSelectedTables.includes(sheet.key), disabled: lockBusy || summarizing || saving,
+                    'data-manual-sheet': sheet.key, onChange: () => onToggleManualTable(sheet.key),
+                  }),
+                  h('span', null, sheet.name)))),
+              h('div', { className: 'sj-inject-hint' },
+                `每表节奏：${templateSheets.map(sheet => `${sheet.name}（${sheet.update?.auto === false ? '不自动' : '自动'}，每 ${sheet.update?.frequency ?? 1} 楼，跳 ${sheet.update?.skipFloors ?? 0} 楼）`).join('；') || '无'}`))
+          : null,
+        view
+          ? h('div', { className: 'sj-inject' },
+              h('div', { className: 'sj-inject-title' }, '表格锁定'),
+              h('div', { className: 'sj-inject-hint' }, '锁住的行、列、单元格不会被模型整理改写：碰到锁的内容会恢复为原值，其余照常保存并在日志注明。手工编辑锁定内容需先解锁。锁按对局保存，不随回退、分叉变化。对象型表（全局数据、主角、选项）行标识填 *；多行表填业务名称或行标识；自定义表填行的 __rowId 或直接用它下方「锁定此行」。'),
+              h('div', { className: 'sj-row' },
+                h('select', { className: 'sj-input', style: { width: 'auto' }, value: lockSheet || templateSheets[0]?.key || '', disabled: lockBusy, onChange: event => setLockSheet(event.target.value) },
+                  templateSheets.map(sheet => h('option', { key: sheet.key, value: sheet.key }, sheet.name))),
+                h('select', { className: 'sj-input', style: { width: 'auto' }, value: lockScope, disabled: lockBusy, onChange: event => setLockScope(event.target.value) },
+                  h('option', { value: 'row' }, '行'), h('option', { value: 'col' }, '列'), h('option', { value: 'cell' }, '单元格')),
+                h('input', { className: 'sj-input', style: { width: '110px' }, placeholder: '行标识（对象表填 *）', value: lockRow, disabled: lockBusy || lockScope === 'col', onChange: event => setLockRow(event.target.value) }),
+                h('input', { className: 'sj-input', style: { width: '110px' }, placeholder: '列标识（列/单元格）', value: lockCol, disabled: lockBusy || lockScope === 'row', onChange: event => setLockCol(event.target.value) }),
+                h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: lockBusy || summarizing || saving, onClick: () => onSetLock(true) }, lockBusy ? '请稍候…' : '锁定')),
+              Object.entries(locks).length === 0
+                ? h('div', { className: 'sj-inject-hint' }, '当前对局没有锁定项。')
+                : h('div', { className: 'sj-list' },
+                    Object.entries(locks).flatMap(([sheetKey, bucket]) => {
+                      const sheetName = templateSheets.find(sheet => sheet.key === sheetKey)?.name || sheetKey
+                      const items = []
+                      for (const rowId of bucket.rows || []) items.push({ scope: 'row', rowId, col: '', label: `行 ${rowId}` })
+                      for (const col of bucket.cols || []) items.push({ scope: 'col', rowId: '', col, label: `列 ${col}` })
+                      for (const pair of bucket.cells || []) items.push({ scope: 'cell', rowId: pair[0], col: pair[1], label: `单元格 ${pair[0]}／${pair[1]}` })
+                      return items.map(item => h('div', { className: 'sj-row', key: `${sheetKey}-${item.scope}-${item.rowId}-${item.col}` },
+                        h('span', { className: 'sj-label' }, sheetName),
+                        h('span', { style: { flex: '1 1 auto' } }, item.label),
+                        h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: lockBusy || summarizing || saving, onClick: () => onUnlock(sheetKey, item.scope, item.rowId, item.col) }, '解锁')))
+                    })))
+          : null,
+        view && customSheets.length > 0
+          ? h('div', { className: 'sj-list', style: { marginTop: '10px' } },
+              customSheets.map(sheet => {
+                const rows = Array.isArray(customTables?.[sheet.key]?.rows) ? customTables[sheet.key].rows : []
+                const isEditing = customEditing === sheet.key
+                return h('div', { className: 'sj-card', key: sheet.key },
+                  h('div', { className: 'sj-rowhead' },
+                    h('span', { className: 'sj-code' }, sheet.name),
+                    h('span', { className: 'sj-time' }, `自定义表 · ${(sheet.columns || []).length} 列 · ${rows.length} 行`),
+                    h('span', { style: { flex: '1 1 auto' } }),
+                    h('button', {
+                      type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                      disabled: isEditing || summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
+                      onClick: () => startCustomEdit(sheet),
+                    }, isEditing ? '编辑中…' : (rows.length ? '编辑' : '新建'))),
+                  isEditing
+                    ? h(React.Fragment, null,
+                        rows.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无数据行，点「添加一行」新增。') : null,
+                        (customDraft || []).map((row, index) => h('div', { className: 'sj-row', key: row.__rowId || `new-${index}` },
+                          (sheet.columns || []).map(column => h('input', {
+                            key: column.key, className: 'sj-input', style: { flex: '1 1 110px', minWidth: '0' },
+                            placeholder: column.name, value: row[column.key] ?? '', disabled: saving,
+                            onChange: event => updateCustomDraft(index, column.key, event.target.value),
+                          })),
+                          h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: () => setCustomDraft(prev => (prev || []).filter((_, i) => i !== index)) }, '移除'))),
+                        h('div', { className: 'sj-actions' },
+                          h('button', {
+                            type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
+                            onClick: () => setCustomDraft(prev => [...(prev || []), Object.fromEntries((sheet.columns || []).map(column => [column.key, '']))]),
+                          }, '添加一行'),
+                          h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: () => { setCustomEditing(null); setCustomDraft(null) } }, '取消'),
+                          h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: onSaveCustomTable }, saving ? '保存中…' : '保存')))
+                    : (rows.length === 0
+                        ? h('div', { className: 'sj-global-empty' }, '暂无数据行。')
+                        : h('div', null, rows.map((row, index) => h('div', { className: 'sj-row', key: row.__rowId || index },
+                            (sheet.columns || []).map(column => h('span', { key: column.key, style: { marginRight: '10px' } },
+                              h('span', { className: 'sj-label' }, column.name), row[column.key] ?? ''),
+                            ),
+                            h('span', { style: { flex: '1 1 auto' } }),
+                            sheet.builtin === false && row.__rowId
+                              ? h('button', {
+                                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: lockBusy || summarizing || saving,
+                                  onClick: () => onSetLockFor(sheet.key, 'row', row.__rowId, ''),
+                                }, '锁定此行')
+                              : null)))))
+              }))
           : null,
         view
           ? h('div', { className: 'sj-global' },

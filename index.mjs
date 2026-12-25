@@ -60,6 +60,18 @@ export function apply(ctx) {
   registerGatedHandle('set-classic-settings', async args => service.setClassicSettings(args?.patch))
   registerGatedHandle('injection-settings', async args => service.readInjectionSettings(args?.gameId))
   registerGatedHandle('set-injection', async args => service.setInjectionEnabled(args?.gameId, args?.table, args?.enabled))
+  registerGatedHandle('templates', async args => service.readTemplates(args?.gameId))
+  registerGatedHandle('save-template-preset', async args => service.saveTemplatePreset(args))
+  registerGatedHandle('delete-template-preset', async args => service.deleteTemplatePreset(args?.name))
+  registerGatedHandle('set-active-template', async args => service.setActiveTemplatePreset(args?.name))
+  registerGatedHandle('set-game-template', async args => service.setGameTemplate(args?.gameId, args))
+  registerGatedHandle('update-custom-table', async args => service.updateCustomTableState(args?.gameId, args?.tableKey, args?.rows))
+  registerGatedHandle('update-config', async args => service.readUpdateConfig(args?.gameId))
+  registerGatedHandle('set-update-settings', async args => service.setUpdateSettings(args?.patch))
+  registerGatedHandle('set-manual-tables', async args => service.setManualSelectedTables(args?.gameId, args?.sheetKeys))
+  registerGatedHandle('locks', async args => service.readGameLocks(args?.gameId))
+  registerGatedHandle('set-lock', async args => service.setGameLock(args?.gameId, args))
+  registerGatedHandle('save-locks', async args => service.setGameLocks(args?.gameId, args?.locks))
   registerGatedHandle('logs', async args => service.readLogs({ limit: args?.limit }))
 
   if (typeof tavern.onTurnSettled === 'function') {

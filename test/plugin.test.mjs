@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../index.mjs'
 import { RECORD_VERSION } from '../lib/chronicle.mjs'
+import { unpackTurnData } from '../lib/storage.mjs'
 import { normalizeGlobalState } from '../lib/global-state.mjs'
 import { normalizeProtagonistInfo } from '../lib/protagonist.mjs'
 import { normalizeOptionsInfo } from '../lib/options.mjs'
@@ -350,7 +351,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-injection', 'shujuku/settings', 'shujuku/summarize', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   assert.equal(host.turnSectionDefs.length, 32)
@@ -358,7 +359,10 @@ test('apply 注册处理函数与 turnSection，新对局读取为空', async ()
   assert.equal(host.turnSectionDefs[1].name, 'chronicle-01')
   assert.ok(host.turnSectionDefs.every(def => def.writingReference === true))
   const view = await callHost(host, 'read', { gameId: GAME })
-  assert.deepEqual(view, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], bigSummaries: [], hiddenRowIds: [], classicMigration: null, coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [], floors: { 1: 1 }, currentFloor: 1, coveredFloor: 0 })
+  const { template, templateInfo, customTables, locks, updateSettings, manualSelectedTables, updateMeta, ...coreView } = view
+  assert.deepEqual(coreView, { gameId: GAME, turn: 1, textVersion: 'v1', rows: [], bigSummaries: [], hiddenRowIds: [], classicMigration: null, coveredThrough: 0, busy: false, globalState: null, protagonist: null, options: null, protagonistSkills: null, inventory: null, quests: null, importantCharacters: null, timeHistory: [], floors: { 1: 1 }, currentFloor: 1, coveredFloor: 0 })
+  assert.equal(template.sheets.length, 8)
+  assert.deepEqual(customTables, {})
 })
 
 test('手动整理：只整理新增剧情，按轮增量保存并顺序分配编码索引', async () => {
@@ -3644,4 +3648,195 @@ test('全局窗口设置读取失败不静默用默认值：历史窗口不限�
   }
   assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 0)
   assert.deepEqual(await callHost(host, 'classic-settings'), { ok: true, recentChronicleRows: 2, historyRounds: 0 })
+})
+
+test('模板：全局预设、自定义表整理与注入、按同名表列迁移并确认', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：掌柜取出人物志。', 'v1', '询问人物')
+  const template = {
+    version: 1,
+    sheets: [
+      { key: 'relations', name: '人物志', columns: [{ key: 'name', name: '姓名' }, { key: 'note', name: '备注' }], initialRows: [] },
+    ],
+  }
+  assert.equal((await callHost(host, 'save-template-preset', { name: '带人物志', template, activate: true })).ok, true)
+  const listed = await callHost(host, 'templates', { gameId: GAME })
+  assert.equal(listed.activePreset, '带人物志')
+  assert.equal(listed.template.sheets.length, 9)
+  assert.equal(listed.template.sheets.find(sheet => sheet.key === 'relations').name, '人物志')
+
+  let schema = null
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    schema = tool.parameters
+    assert.ok(input.prompt.includes('自定义表'))
+    assert.ok(input.prompt.includes('relations'))
+    const result = await tool.execute(completeSubmission([fields(1)], {
+      custom_tables: { relations: { rows: [{ name: '周伯', note: '茶馆掌柜' }] } },
+    }))
+    assert.equal(result.ok, true)
+    return { text: '已提交' }
+  })
+  assert.equal((await callHost(host, 'summarize', { gameId: GAME })).ok, true)
+  assert.ok(schema.properties.custom_tables)
+  const tables = unpackTurnData(host.records[0].data)
+  assert.equal(tables.customTables.relations.rows[0].name, '周伯')
+  assert.ok(tables.customTables.relations.rows[0].__rowId)
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.customTables.relations.rows[0].note, '茶馆掌柜')
+  const section = await host.turnSectionDef.text({ gameId: GAME, turn: 2, input: '继续' })
+  assert.ok(section.includes('周伯'))
+
+  // 同名表、同名列继承；新增列留空。
+  await callHost(host, 'save-template-preset', {
+    name: '加一列',
+    template: { version: 1, sheets: [{ key: 'relations', name: '人物志', columns: [{ key: 'name', name: '姓名' }, { key: 'note', name: '备注' }, { key: 'rank', name: '身份' }], initialRows: [] }] },
+  })
+  const switched = await callHost(host, 'set-game-template', { gameId: GAME, mode: 'preset', presetName: '加一列' })
+  assert.equal(switched.ok, true)
+  const migrated = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(migrated.customTables.relations.rows[0].name, '周伯')
+  assert.equal(migrated.customTables.relations.rows[0].rank, '')
+
+  // 删除自定义表需要确认；确认后才从当前视图移除。
+  await callHost(host, 'save-template-preset', { name: '无人物志', template: { version: 1, sheets: [] } })
+  await assert.rejects(callHost(host, 'set-game-template', { gameId: GAME, mode: 'preset', presetName: '无人物志' }), /确认/)
+  const dropped = await callHost(host, 'set-game-template', { gameId: GAME, mode: 'preset', presetName: '无人物志', confirm: true })
+  assert.deepEqual(dropped.dropped, ['人物志'])
+  const afterDrop = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(afterDrop.customTables, {})
+})
+
+test('表格锁定：模型整理恢复锁定行与列，手工修改须先解锁', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：主角练习火球术。', 'v1', '练习')
+  host.setRunTask(submitRows([fields(1)], { protagonist_skills: [{ skill_name: '火球术', skill_type: '主动', skill_level: '入门', effect_desc: '造成火焰伤害' }] }))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'set-lock', { gameId: GAME, sheetKey: 'protagonistSkills', scope: 'row', rowId: '火球术', locked: true })
+  await callHost(host, 'set-lock', { gameId: GAME, sheetKey: 'globalState', scope: 'col', col: 'current_location', locked: true })
+  const lockedView = await callHost(host, 'read', { gameId: GAME })
+  assert.deepEqual(lockedView.locks.protagonistSkills.rows, ['火球术'])
+  assert.deepEqual(lockedView.locks.globalState.cols, ['current_location'])
+
+  host.addTurn('第三轮正文：主角去了别处。', 'v1', '出门')
+  host.setRunTask(submitRows([fields(2)], {
+    protagonist_skills: [{ skill_name: '火球术', skill_type: '主动', skill_level: '精通', effect_desc: '被模型改写' }],
+    global_state: globalState({ current_location: '城外' }),
+  }))
+  const result = await callHost(host, 'summarize', { gameId: GAME })
+  assert.ok(result.lockedReverted.length > 0)
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.protagonistSkills.rows[0].skill_level, '入门')
+  assert.equal(view.globalState.current_location, '旧城区·茶馆')
+
+  await assert.rejects(callHost(host, 'update-skills', { gameId: GAME, rows: [{ skill_name: '火球术', skill_type: '主动', skill_level: '精通', effect_desc: '' }] }), /已锁定/)
+  await assert.rejects(callHost(host, 'update-global', { gameId: GAME, patch: { current_location: '城外' } }), /已锁定/)
+  await callHost(host, 'set-lock', { gameId: GAME, sheetKey: 'protagonistSkills', scope: 'row', rowId: '火球术', locked: false })
+  await callHost(host, 'set-lock', { gameId: GAME, sheetKey: 'globalState', scope: 'col', col: 'current_location', locked: false })
+  await callHost(host, 'update-skills', { gameId: GAME, rows: [{ skill_name: '火球术', skill_type: '主动', skill_level: '精通', effect_desc: '' }] })
+  const updated = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(updated.protagonistSkills.rows[0].skill_level, '精通')
+  assert.deepEqual(updated.locks, {})
+  const lockView = await callHost(host, 'locks', { gameId: GAME })
+  assert.deepEqual(lockView.locks, {})
+})
+
+test('更新配置：全局参数持久化、每表开关随模板、手动整理选表', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：掌柜递出账册。', 'v1', '翻看')
+  const savedSettings = await callHost(host, 'set-update-settings', { patch: { autoUpdateThreshold: 5, autoUpdateFrequency: 2, updateBatchSize: 4 } })
+  assert.equal(savedSettings.autoUpdateThreshold, 5)
+  await assert.rejects(callHost(host, 'set-update-settings', { patch: { updateBatchSize: 0 } }), /整数/)
+
+  const template = {
+    version: 1,
+    sheets: [
+      { key: 'chronicle', update: { auto: true, frequency: 1, skipFloors: 0 } },
+      { key: 'protagonist', update: { auto: false, frequency: 1, skipFloors: 0 } },
+      { key: 'globalState', update: { auto: true, frequency: 2, skipFloors: 1 } },
+    ],
+  }
+  await callHost(host, 'save-template-preset', { name: '节奏模板', template, activate: true })
+  const config = await callHost(host, 'update-config', { gameId: GAME })
+  assert.deepEqual(config.settings, { autoUpdateThreshold: 5, autoUpdateFrequency: 2, updateBatchSize: 4 })
+  const protagonistSheet = config.sheets.find(sheet => sheet.key === 'protagonist')
+  assert.equal(protagonistSheet.update.auto, false)
+  assert.equal(config.sheets.find(sheet => sheet.key === 'globalState').update.skipFloors, 1)
+  await assert.rejects(callHost(host, 'set-manual-tables', { gameId: GAME, sheetKeys: ['not_a_sheet'] }), /模板中没有/)
+
+  // 先手动全量建立快照，再只选全局表：纪要保持不变，只有全局表被改写。
+  host.setRunTask(submitRows([fields(1)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'set-manual-tables', { gameId: GAME, sheetKeys: ['globalState'] })
+  host.addTurn('第三轮正文：主角走出茶馆。', 'v1', '离开')
+  host.setRunTask(submitRows([fields(2)], { global_state: globalState({ current_location: '城外官道' }) }))
+  const partial = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(partial, { ok: true, added: 0, throughTurn: 2 })
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 1)
+  assert.equal(view.globalState.current_location, '城外官道')
+  assert.equal(view.coveredThrough, 2)
+  assert.deepEqual(view.manualSelectedTables, ['globalState'])
+})
+
+test('更新配置：每表不自动更新时自动整理不改它，模型提交也会被忽略；手动选表只写所选表', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'save-template-preset', {
+    name: '主角不自动',
+    template: { version: 1, sheets: [{ key: 'protagonist', update: { auto: false, frequency: 1, skipFloors: 0 } }] },
+  })
+  await callHost(host, 'set-active-template', { name: '主角不自动' })
+  host.addTurn('第二轮正文：主角继续调查。', 'v1', '继续')
+  assert.equal((await callHost(host, 'set-auto', { gameId: GAME, enabled: true })).ok, true)
+  host.setRunTask(submitRows([fields(1, { summary: '自动整理' })]))
+  await host.triggerSettled({ turn: 2, textVersion: 'v1' })
+  let view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 1)
+  assert.equal(view.protagonist, null) // auto=false：模型提交的主角信息没有被采用
+  assert.equal(view.globalState.current_location, '旧城区·茶馆') // 其它到期的表照常写入
+  const beforeGlobal = view.globalState
+
+  // 手动只选主角表：纪要与全局数据都不动，只有主角写入。
+  await callHost(host, 'set-manual-tables', { gameId: GAME, sheetKeys: ['protagonist'] })
+  host.addTurn('第三轮正文：主角想起旧事。', 'v1', '回想')
+  host.setRunTask(submitRows([fields(2, { summary: '不应写入' })], {
+    global_state: globalState({ current_location: '别处' }),
+  }))
+  const partial = await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(partial, { ok: true, added: 0, throughTurn: 2 })
+  view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 1)
+  assert.equal(view.coveredThrough, 2)
+  assert.deepEqual(view.globalState, beforeGlobal) // 全局表未被选中：模型提交的「别处」没有写入
+  assert.equal(view.protagonist.char_name, '沈砚')
+  const prompt = host.calls.runTask[1].prompt
+  assert.ok(prompt.includes('本次只更新以下表'))
+  assert.ok(!host.calls.runTask[1].tools[0].parameters.properties.global_state)
+})
+
+test('更新配置：自动整理按批大小分批消化新楼层并记住每表进度', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-update-settings', { patch: { autoUpdateThreshold: 1, autoUpdateFrequency: 1, updateBatchSize: 1 } })
+  host.addTurn('第二轮正文：进入茶馆。', 'v1', '进茶馆')
+  host.addTurn('第三轮正文：询问掌柜。', 'v1', '询问掌柜')
+  let runs = 0
+  host.setRunTask(async input => {
+    runs += 1
+    const rows = [fields(runs, { summary: `第${runs}批` })]
+    const result = await input.tools[0].execute(completeSubmission(rows))
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: 'ok' }
+  })
+  await callHost(host, 'set-auto', { gameId: GAME, enabled: true })
+  await host.triggerSettled({ turn: 3, textVersion: 'v1' })
+  assert.equal(runs, 3)
+  assert.ok(host.calls.runTask[0].prompt.includes('【第 1 轮】'))
+  assert.ok(!host.calls.runTask[0].prompt.includes('【第 2 轮】'))
+  assert.ok(host.calls.runTask[1].prompt.includes('【第 2 轮】'))
+  assert.ok(!host.calls.runTask[1].prompt.includes('【第 1 轮】'))
+  assert.ok(host.calls.runTask[2].prompt.includes('【第 3 轮】'))
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.coveredThrough, 3)
+  assert.equal(view.updateMeta.floors.chronicle, 3)
 })
