@@ -16,6 +16,23 @@ window.__ModuleLoader__.load({
       { id: 'locks', label: '表格锁定' },
       { id: 'settings', label: '偏好设置' },
     ]
+    // 模板表单的可编辑副本：补齐每表更新配置的默认值，保留自定义表列、初始行与稳定标识。
+    const cloneTemplateForm = template => ({
+      ...(template || {}),
+      version: template?.version ?? 1,
+      sheets: (Array.isArray(template?.sheets) ? template.sheets : []).map(sheet => ({
+        ...sheet,
+        update: {
+          auto: sheet?.update?.auto !== false,
+          frequency: sheet?.update?.frequency ?? 1,
+          skipFloors: sheet?.update?.skipFloors ?? 0,
+        },
+        ...(sheet?.builtin === false ? {
+          columns: (Array.isArray(sheet.columns) ? sheet.columns : []).map(column => ({ ...column })),
+          initialRows: (Array.isArray(sheet.initialRows) ? sheet.initialRows : []).map(row => ({ ...row })),
+        } : {}),
+      })),
+    })
 
     const CSS = `
 .sj-panel {
@@ -80,10 +97,6 @@ window.__ModuleLoader__.load({
 .sj-global-label { color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
 .sj-global-value { word-break: break-word; }
 .sj-global-empty { grid-column: 1 / -1; color: var(--sj-muted); font-size: 11px; }
-.sj-key {
-  margin-left: 5px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 10.5px; font-weight: 400; letter-spacing: 0; white-space: nowrap; opacity: 0.8;
-}
 .sj-view-sep { grid-column: 1 / -1; border-top: 1px solid var(--sj-border); margin: 3px 0; }
 .sj-skill-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border: 1px solid var(--sj-border); border-radius: 8px; }
 .sj-skill-row .sj-input { flex: 1 1 100px; min-width: 0; }
@@ -108,7 +121,35 @@ window.__ModuleLoader__.load({
   font: inherit; font-size: 12px; line-height: 1.5;
 }
 .sj-textarea { min-height: 90px; resize: vertical; white-space: pre-wrap; }
-.sj-template-json { min-height: 130px; resize: vertical; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.sj-template-pickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.sj-template-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.sj-template-presets .sj-row { padding: 3px 8px; }
+.sj-template-save { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.sj-viz { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--sj-border); border-radius: 9px; background: var(--sj-surface); }
+.sj-viz-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sj-viz-brand > span:first-child { font-size: 13px; font-weight: 700; }
+.sj-viz-tag { font-size: 11px; color: var(--sj-muted); }
+.sj-viz-nav { display: flex; flex-direction: column; gap: 4px; }
+.sj-viz-navitem {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
+  padding: 6px 8px; border-radius: 7px; border: 1px solid var(--sj-border); background: transparent;
+  color: var(--sj-ink); font: inherit; font-size: 12px; line-height: 1.4; text-align: left; cursor: pointer;
+}
+.sj-viz-navitem small { font-size: 10.5px; color: var(--sj-muted); }
+.sj-viz-navitem:hover { border-color: color-mix(in srgb, var(--sj-accent) 45%, var(--sj-border)); }
+.sj-viz-navitem.sj-viz-navitem-active { border-color: color-mix(in srgb, var(--sj-accent) 55%, var(--sj-border)); background: color-mix(in srgb, var(--sj-accent) 10%, transparent); }
+.sj-viz-panel { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px; border: 1px solid var(--sj-border); background: color-mix(in srgb, currentColor 3%, transparent); }
+.sj-viz-panel-title { font-size: 12px; font-weight: 600; margin-top: 2px; }
+.sj-viz-readonly { padding: 4px 0; font-size: 12px; }
+.sj-viz-columns { display: flex; flex-direction: column; gap: 4px; }
+.sj-viz-column { display: flex; align-items: center; gap: 6px; }
+.sj-viz-column .sj-input { flex: 1 1 100px; min-width: 0; }
+.sj-viz-column-no { font-size: 10.5px; color: var(--sj-muted); min-width: 18px; }
+.sj-tpl-update { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--sj-muted); }
+.sj-tpl-num { display: inline-flex; align-items: center; gap: 4px; }
+.sj-tpl-num .sj-input { width: 64px; padding: 3px 6px; }
+.sj-check { display: inline-flex; align-items: center; gap: 4px; }
+.sj-check input { margin: 0; accent-color: var(--sj-accent); }
 .sj-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--sj-border); border-radius: 8px; font-size: 12px; }
 .sj-row .sj-label { min-width: 68px; }
 .sj-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
@@ -204,8 +245,9 @@ window.__ModuleLoader__.load({
       const [classicBusy, setClassicBusy] = React.useState(false)
       const [backfillBusy, setBackfillBusy] = React.useState(false)
       const [templatesInfo, setTemplatesInfo] = React.useState(null)
-      const [templateDraft, setTemplateDraft] = React.useState('')
-      const [templateEditing, setTemplateEditing] = React.useState(false)
+      const [templateForm, setTemplateForm] = React.useState(null)
+      const [templateDirty, setTemplateDirty] = React.useState(false)
+      const [templateSelected, setTemplateSelected] = React.useState('')
       const [templateNameDraft, setTemplateNameDraft] = React.useState('')
       const [templateBusy, setTemplateBusy] = React.useState(false)
       const [customEditing, setCustomEditing] = React.useState(null)
@@ -428,8 +470,9 @@ window.__ModuleLoader__.load({
         setClassicBusy(false)
         setBackfillBusy(false)
         setTemplatesInfo(null)
-        setTemplateDraft('')
-        setTemplateEditing(false)
+        setTemplateForm(null)
+        setTemplateDirty(false)
+        setTemplateSelected('')
         setTemplateNameDraft('')
         setTemplateBusy(false)
         setCustomEditing(null)
@@ -487,8 +530,11 @@ window.__ModuleLoader__.load({
       const currentFloor = Number(view?.currentFloor) || floorOf(currentTurn)
       const coveredFloor = Number(view?.coveredFloor) || (coveredThrough > 0 ? floorOf(coveredThrough) : 0)
       const template = view?.template ?? null
-      const templateJson = template ? JSON.stringify(template, null, 2) : ''
+      const templateJson = template ? JSON.stringify(template) : ''
       const templateSheets = Array.isArray(template?.sheets) ? template.sheets : []
+      const templateFormSheets = Array.isArray(templateForm?.sheets) ? templateForm.sheets : []
+      const selectedTemplateSheet = templateFormSheets.find(sheet => sheet.key === templateSelected) || templateFormSheets[0] || null
+      const selectedTemplateIndex = selectedTemplateSheet ? templateFormSheets.indexOf(selectedTemplateSheet) : -1
       const customSheets = templateSheets.filter(sheet => sheet && sheet.builtin === false)
       const locks = view?.locks && typeof view.locks === 'object' && !Array.isArray(view.locks) ? view.locks : {}
       const customTables = view?.customTables && typeof view.customTables === 'object' && !Array.isArray(view.customTables) ? view.customTables : {}
@@ -498,8 +544,8 @@ window.__ModuleLoader__.load({
       const gameTemplatePreset = view?.templateInfo?.presetName || ''
 
       React.useEffect(() => {
-        if (!templateEditing && templateJson) setTemplateDraft(templateJson)
-      }, [templateJson, templateEditing])
+        if (templateJson && !templateDirty) setTemplateForm(cloneTemplateForm(template))
+      }, [templateJson, templateDirty])
 
       React.useEffect(() => {
         if (updateEditing) return
@@ -1197,16 +1243,88 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const updateTemplateSheets = updater => {
+        setTemplateDirty(true)
+        setTemplateForm(prev => {
+          if (!prev || !Array.isArray(prev.sheets)) return prev
+          const sheets = updater(prev.sheets)
+          return sheets === prev.sheets ? prev : { ...prev, sheets }
+        })
+      }
+
+      const updateTemplateSheet = (index, updater) => updateTemplateSheets(sheets => sheets.map((sheet, i) => (
+        i === index ? updater(sheet) : sheet
+      )))
+
+      const onTemplateSheetName = (index, name) => updateTemplateSheet(index, sheet => ({ ...sheet, name }))
+
+      const onTemplateSheetUpdate = (index, key, value) => updateTemplateSheet(index, sheet => ({
+        ...sheet,
+        update: { auto: true, frequency: 1, skipFloors: 0, ...(sheet.update || {}), [key]: value },
+      }))
+
+      const onTemplateMoveSheet = (index, delta) => updateTemplateSheets(sheets => {
+        const target = index + delta
+        if (target < 0 || target >= sheets.length) return sheets
+        const next = sheets.slice()
+        const [moved] = next.splice(index, 1)
+        next.splice(target, 0, moved)
+        return next
+      })
+
+      const onTemplateAddSheet = () => {
+        const sheets = Array.isArray(templateForm?.sheets) ? templateForm.sheets : []
+        let keyNo = 1
+        while (sheets.some(sheet => sheet.key === `custom_${keyNo}`)) keyNo += 1
+        let nameNo = 1
+        while (sheets.some(sheet => sheet.name === `自定义表 ${nameNo}`)) nameNo += 1
+        const key = `custom_${keyNo}`
+        updateTemplateSheets(prev => [...prev, {
+          key, builtin: false, name: `自定义表 ${nameNo}`,
+          columns: [{ key: 'field_1', name: '新字段' }], initialRows: [],
+          update: { auto: true, frequency: 1, skipFloors: 0 },
+        }])
+        setTemplateSelected(key)
+      }
+
+      const onTemplateRemoveSheet = index => updateTemplateSheets(sheets => (
+        sheets[index]?.builtin === false ? sheets.filter((_, i) => i !== index) : sheets
+      ))
+
+      const onTemplateAddColumn = index => updateTemplateSheet(index, sheet => {
+        const columns = Array.isArray(sheet.columns) ? sheet.columns.slice() : []
+        let colNo = columns.length + 1
+        while (columns.some(column => column.key === `field_${colNo}`)) colNo += 1
+        columns.push({ key: `field_${colNo}`, name: `新字段 ${colNo}` })
+        return { ...sheet, columns }
+      })
+
+      const onTemplateColumnName = (sheetIndex, colIndex, name) => updateTemplateSheet(sheetIndex, sheet => ({
+        ...sheet,
+        columns: (sheet.columns || []).map((column, i) => (i === colIndex ? { ...column, name } : column)),
+      }))
+
+      const onTemplateRemoveColumn = (sheetIndex, colIndex) => updateTemplateSheet(sheetIndex, sheet => {
+        const columns = Array.isArray(sheet.columns) ? sheet.columns : []
+        if (columns.length <= 1) return sheet
+        return { ...sheet, columns: columns.filter((_, i) => i !== colIndex) }
+      })
+
+      const onRestoreTemplateForm = () => {
+        setTemplateDirty(false)
+        setTemplateForm(cloneTemplateForm(template))
+        setNotice('已还原为当前生效模板。')
+      }
+
       const onSaveTemplateOverride = () => withBusy(setTemplateBusy, async () => {
-        let parsed
-        try {
-          parsed = JSON.parse(templateDraft)
-        } catch {
-          throw new Error('模板内容不是有效的 JSON。')
+        if (!templateForm) throw new Error('模板尚未读取完成。')
+        const result = await runTemplateCall('set-game-template', { gameId, mode: 'override', template: templateForm }, true)
+        if (result?.cancelled) {
+          setNotice('已取消保存模板。')
+          return
         }
-        const result = await call(ui, 'set-game-template', { gameId, mode: 'override', template: parsed })
         if (!mountedRef.current) return
-        setTemplateEditing(false)
+        setTemplateDirty(false)
         setNotice(`已把当前模板保存为本局覆盖（${result?.template?.sheets?.length ?? 0} 张表）。`)
         await load({ silent: true })
         await loadTemplates()
@@ -1216,29 +1334,30 @@ window.__ModuleLoader__.load({
       const onSaveTemplatePreset = () => withBusy(setTemplateBusy, async () => {
         const name = templateNameDraft.trim()
         if (!name) throw new Error('请先填写模板名称。')
-        let parsed
-        try {
-          parsed = JSON.parse(templateDraft)
-        } catch {
-          throw new Error('模板内容不是有效的 JSON。')
-        }
-        await call(ui, 'save-template-preset', { name, template: parsed, activate: false })
+        if (!templateForm) throw new Error('模板尚未读取完成。')
+        await call(ui, 'save-template-preset', { name, template: templateForm, activate: false })
         if (!mountedRef.current) return
-        setTemplateEditing(false)
         setTemplateNameDraft('')
-        setNotice(`已保存模板预设「${name}」。`)
+        setNotice(`已保存模板预设「${name}」。可在预设列表点「本局使用」生效。`)
         await loadTemplates()
         loadLogs()
       })
 
       const onSwitchGameTemplate = (mode, presetName = '') => withBusy(setTemplateBusy, async () => {
+        if (templateDirty && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+          if (!window.confirm('当前有未保存的模板修改，切换会放弃这些修改，继续吗？')) {
+            setNotice('已取消切换模板。')
+            return
+          }
+        }
         const result = await runTemplateCall('set-game-template', { gameId, mode, presetName }, true)
         if (result?.cancelled) {
           setNotice('已取消切换模板。')
           return
         }
         if (!mountedRef.current) return
-        setTemplateEditing(false)
+        setTemplateDirty(false)
+        setTemplateSelected('')
         setCustomEditing(null)
         const modeText = mode === 'inherit' ? '继承全局' : (mode === 'preset' ? `指定预设「${presetName}」` : '本局覆盖')
         setNotice(`已切换模板：${modeText}${result?.dropped?.length ? `；已移除表：${result.dropped.join('、')}` : ''}。`)
@@ -1565,7 +1684,7 @@ window.__ModuleLoader__.load({
             }))
 
       const renderGlobalField = (key, label, placeholder, readOnly = false) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-        h('span', { className: 'sj-label' }, label, h('code', { className: 'sj-key' }, key)),
+        h('span', { className: 'sj-label' }, label),
         h('input', {
           className: 'sj-input', type: 'text', value: globalDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving || readOnly,
           onChange: event => setGlobalDraft(prev => ({ ...prev, [key]: event.target.value })),
@@ -1574,7 +1693,7 @@ window.__ModuleLoader__.load({
       const renderProtagonistField = (key, label, placeholder) => {
         const anchored = key === 'gender_age' && Boolean(protagonistDraft?.age_anchor)
         return h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-          h('span', { className: 'sj-label' }, anchored ? '性别/年龄（由年龄锚点自动计算）' : label, h('code', { className: 'sj-key' }, key)),
+          h('span', { className: 'sj-label' }, anchored ? '性别/年龄（由年龄锚点自动计算）' : label),
           h('input', {
             className: 'sj-input', type: 'text', value: protagonistDraft?.[key] ?? '',
             placeholder: anchored ? '由年龄锚点自动计算' : placeholder || '', disabled: saving || anchored,
@@ -1633,7 +1752,7 @@ window.__ModuleLoader__.load({
       }
 
       const renderOptionsField = (key, label) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-        h('span', { className: 'sj-label' }, label, h('code', { className: 'sj-key' }, key)),
+        h('span', { className: 'sj-label' }, label),
         h('input', {
           className: 'sj-input', type: 'text', value: optionsDraft?.[key] ?? '', placeholder: '第三人称行动选项，1–120 字', disabled: saving,
           onChange: event => setOptionsDraft(prev => ({ ...prev, [key]: event.target.value })),
@@ -1645,9 +1764,9 @@ window.__ModuleLoader__.load({
         return floor > 0 ? `${base}（第 ${floor} 楼更新）` : base
       }
 
-      // 数据表只读视图：每个字段显示中文名与对应键名；空值显示为「—」。
+      // 数据表只读视图：逐字段列出中文名，不显示英文标识；空值显示为「—」。
       const fieldView = (label, key, value) => [
-        h('span', { className: 'sj-global-label', key: `label-${key}` }, label, h('code', { className: 'sj-key' }, key)),
+        h('span', { className: 'sj-global-label', key: `label-${key}` }, label),
         h('span', { className: 'sj-global-value', key: `value-${key}` }, value === undefined || value === null || value === '' ? '—' : String(value)),
       ]
       const formatAgeAnchor = anchor => {
@@ -1794,39 +1913,143 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'template', role: 'tabpanel', style: { display: activeTab === 'template' ? 'flex' : 'none' } },
         view
           ? h('div', { className: 'sj-inject' },
-              h('div', { className: 'sj-inject-title' }, `模板（${gameTemplateMode === 'inherit' ? '本局继承全局' : (gameTemplateMode === 'preset' ? `本局指定预设「${gameTemplatePreset}」` : '本局单独覆盖')}）`),
-              h('div', { className: 'sj-inject-hint' }, '模板决定表名、表顺序、自定义表与每表更新配置；系统八表字段固定。「全局预设」供所有对局选择默认，「本局」可继承、指定某个预设或单独覆盖。切换模板时同名表同名列的数据会保留，新增列留空、新增自定义表用模板初始行，移除的表需确认。'),
+              h('div', { className: 'sj-inject-title' }, '模板'),
               h('div', { className: 'sj-inject-hint' },
-                `全局默认预设：${templatesInfo?.activePreset || '默认模板'}；已有预设：${(templatesInfo?.presets || []).map(item => item.name).join('、') || '默认模板'}。`),
-              templatesInfo && Array.isArray(templatesInfo.presets)
-                ? templatesInfo.presets.filter(item => item.name !== '默认模板').map(item => h('div', { className: 'sj-row', key: item.name },
-                    h('span', { className: 'sj-label' }, item.name),
-                    h('span', { style: { flex: '1 1 auto', color: 'var(--sj-muted)' } }, `${item.template?.sheets?.length ?? 0} 张表`),
-                    h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onSetActivePreset(item.name) }, '设为全局默认'),
-                    h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onSwitchGameTemplate('preset', item.name) }, '本局使用'),
-                    h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onDeleteTemplatePreset(item.name) }, '删除')))
+                `当前对局：${gameTemplateMode === 'inherit' ? `跟随全局（${templatesInfo?.activePreset || '默认模板'}）` : (gameTemplateMode === 'preset' ? `指定预设「${gameTemplatePreset}」` : '本局单独覆盖')}${templateDirty ? ' · 有未保存的修改' : ''}`),
+              h('div', { className: 'sj-template-pickers' },
+                h('label', { className: 'sj-field' },
+                  h('span', { className: 'sj-label' }, '本局使用的预设'),
+                  h('select', {
+                    className: 'sj-input', disabled: templateBusy || !view,
+                    value: gameTemplateMode === 'preset' ? (gameTemplatePreset || '__inherit__') : (gameTemplateMode === 'inherit' ? '__inherit__' : '__override__'),
+                    'aria-label': '本局使用的预设',
+                    onChange: event => {
+                      const value = event.target.value
+                      if (value === '__override__') return
+                      if (value === '__inherit__') onSwitchGameTemplate('inherit')
+                      else onSwitchGameTemplate('preset', value)
+                    },
+                  },
+                    gameTemplateMode === 'override' ? h('option', { value: '__override__' }, '本局单独覆盖') : null,
+                    h('option', { value: '__inherit__' }, `跟随全局（${templatesInfo?.activePreset || '默认模板'}）`),
+                    (templatesInfo?.presets || []).filter(item => item.name !== '默认模板').map(item => h('option', { key: item.name, value: item.name }, item.name)))),
+                h('label', { className: 'sj-field' },
+                  h('span', { className: 'sj-label' }, '全局默认预设'),
+                  h('select', {
+                    className: 'sj-input', disabled: templateBusy,
+                    value: templatesInfo?.activePreset || '默认模板',
+                    'aria-label': '全局默认预设',
+                    onChange: event => onSetActivePreset(event.target.value),
+                  },
+                    h('option', { value: '默认模板' }, '默认模板'),
+                    (templatesInfo?.presets || []).filter(item => item.name !== '默认模板').map(item => h('option', { key: item.name, value: item.name }, item.name))))),
+              (templatesInfo?.presets || []).some(item => item.name !== '默认模板')
+                ? h('div', { className: 'sj-template-presets' },
+                    (templatesInfo.presets || []).filter(item => item.name !== '默认模板').map(item => h('div', { className: 'sj-row', key: item.name },
+                      h('span', { style: { flex: '1 1 auto' } }, item.name),
+                      h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onDeleteTemplatePreset(item.name) }, '删除'))))
                 : null,
-              h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
-                h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: () => onSwitchGameTemplate('inherit') }, '本局改为继承全局')),
-              h('label', { className: 'sj-field' },
-                h('span', { className: 'sj-label' }, '另存为新的全局预设（名称）'),
-                h('input', { className: 'sj-input', value: templateNameDraft, disabled: templateBusy, placeholder: '例如：带人物志模板', onChange: event => setTemplateNameDraft(event.target.value) })),
-              h('label', { className: 'sj-field' },
-                h('span', { className: 'sj-label' }, '模板内容（JSON：自定义表、每表更新配置）'),
-                h('textarea', {
-                  className: 'sj-input sj-template-json', rows: 10, spellCheck: false,
-                  value: templateDraft, disabled: templateBusy || !template,
-                  onFocus: () => setTemplateEditing(true),
-                  onChange: event => { setTemplateEditing(true); setTemplateDraft(event.target.value) },
-                })),
-              h('div', { className: 'sj-inject-hint' }, '自定义表示例：{"key":"relations","name":"人物志","columns":[{"key":"name","name":"姓名"}],"initialRows":[]}；每表更新配置：update:{"auto":true,"frequency":1,"skipFloors":0}。'),
-              h('div', { className: 'sj-actions' },
-                h('button', {
-                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
-                  onClick: () => { setTemplateEditing(false); setTemplateDraft(templateJson); setNotice('已还原为当前生效模板。') },
-                }, '还原'),
-                h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy, onClick: onSaveTemplatePreset }, templateBusy ? '处理中…' : '另存为全局预设'),
-                h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: templateBusy, onClick: onSaveTemplateOverride }, '保存为本局覆盖')))
+              templateForm
+                ? h('div', { className: 'sj-viz' },
+                    h('div', { className: 'sj-viz-brand' },
+                      h('span', null, '数据库编辑'),
+                      h('span', { className: 'sj-viz-tag' }, `${templateFormSheets.length} 张表 · ${templateDirty ? '未保存' : '已同步'}`)),
+                    h('div', { className: 'sj-viz-nav', role: 'listbox', 'aria-label': '模板中的表' },
+                      templateFormSheets.map((sheet, index) => h('button', {
+                        key: sheet.key || `sheet-${index}`, type: 'button',
+                        'data-template-sheet': sheet.key,
+                        className: `sj-viz-navitem${selectedTemplateSheet && selectedTemplateSheet.key === sheet.key ? ' sj-viz-navitem-active' : ''}`,
+                        'aria-selected': selectedTemplateSheet && selectedTemplateSheet.key === sheet.key ? 'true' : 'false',
+                        onClick: () => setTemplateSelected(sheet.key),
+                      },
+                        h('span', null, sheet.name || '未命名表'),
+                        h('small', null, sheet.builtin === false ? `自定义表 · ${(sheet.columns || []).length} 列` : '系统表')))),
+                    h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+                      h('button', {
+                        type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+                        disabled: templateBusy || templateFormSheets.length >= 24, onClick: onTemplateAddSheet,
+                      }, '新增表格')),
+                    selectedTemplateSheet
+                      ? h('div', { className: 'sj-viz-panel', 'data-template-editor': selectedTemplateSheet.key },
+                          h('div', { className: 'sj-viz-panel-title' }, '基本信息与列定义'),
+                          h('label', { className: 'sj-field' },
+                            h('span', { className: 'sj-label' }, '表格名称'),
+                            selectedTemplateSheet.builtin === false
+                              ? h('input', {
+                                  className: 'sj-input', value: selectedTemplateSheet.name ?? '', disabled: templateBusy,
+                                  placeholder: '表名', 'aria-label': `${selectedTemplateSheet.name || '自定义表'} 表名`,
+                                  onChange: event => onTemplateSheetName(selectedTemplateIndex, event.target.value),
+                                })
+                              : h('div', { className: 'sj-viz-readonly' }, selectedTemplateSheet.name || '')),
+                          selectedTemplateSheet.builtin === false
+                            ? h('div', { className: 'sj-viz-columns' },
+                                (Array.isArray(selectedTemplateSheet.columns) ? selectedTemplateSheet.columns : []).map((column, colIndex, cols) => h('div', { className: 'sj-viz-column', key: column.key },
+                                  h('span', { className: 'sj-viz-column-no' }, `#${colIndex + 1}`),
+                                  h('input', {
+                                    className: 'sj-input', value: column.name ?? '', placeholder: '字段名', disabled: templateBusy,
+                                    'aria-label': `字段 ${colIndex + 1} 名称`,
+                                    onChange: event => onTemplateColumnName(selectedTemplateIndex, colIndex, event.target.value),
+                                  }),
+                                  h('button', {
+                                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || cols.length <= 1,
+                                    'aria-label': `删除字段 ${column.name || colIndex + 1}`,
+                                    onClick: () => onTemplateRemoveColumn(selectedTemplateIndex, colIndex),
+                                  }, '删除'))),
+                                h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+                                  h('button', {
+                                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
+                                    onClick: () => onTemplateAddColumn(selectedTemplateIndex),
+                                  }, '新增列')))
+                            : h('div', { className: 'sj-inject-hint' }, '系统表的字段固定，名称与顺序不可改；可调整下方更新参数。'),
+                          h('div', { className: 'sj-viz-panel-title' }, '自动化更新参数'),
+                          h('div', { className: 'sj-tpl-update' },
+                            h('label', { className: 'sj-check' },
+                              h('input', {
+                                type: 'checkbox', checked: selectedTemplateSheet.update?.auto !== false, disabled: templateBusy,
+                                'aria-label': `${selectedTemplateSheet.name || '表'} 自动更新`,
+                                onChange: event => onTemplateSheetUpdate(selectedTemplateIndex, 'auto', event.target.checked),
+                              }),
+                              h('span', null, '参与自动更新')),
+                            h('label', { className: 'sj-tpl-num' }, '更新频率（每',
+                              h('input', {
+                                className: 'sj-input', type: 'number', min: 1, max: 1000, value: selectedTemplateSheet.update?.frequency ?? 1, disabled: templateBusy,
+                                'aria-label': `${selectedTemplateSheet.name || '表'} 更新频率`,
+                                onChange: event => onTemplateSheetUpdate(selectedTemplateIndex, 'frequency', event.target.value === '' ? '' : Number(event.target.value)),
+                              }), '楼）'),
+                            h('label', { className: 'sj-tpl-num' }, '跳过最近',
+                              h('input', {
+                                className: 'sj-input', type: 'number', min: 0, max: 1000, value: selectedTemplateSheet.update?.skipFloors ?? 0, disabled: templateBusy,
+                                'aria-label': `${selectedTemplateSheet.name || '表'} 跳过楼层`,
+                                onChange: event => onTemplateSheetUpdate(selectedTemplateIndex, 'skipFloors', event.target.value === '' ? '' : Number(event.target.value)),
+                              }), '楼')),
+                          h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+                            h('button', {
+                              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || selectedTemplateIndex <= 0,
+                              'aria-label': `${selectedTemplateSheet.name || '表'} 上移`, onClick: () => onTemplateMoveSheet(selectedTemplateIndex, -1),
+                            }, '上移'),
+                            h('button', {
+                              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || selectedTemplateIndex >= templateFormSheets.length - 1,
+                              'aria-label': `${selectedTemplateSheet.name || '表'} 下移`, onClick: () => onTemplateMoveSheet(selectedTemplateIndex, 1),
+                            }, '下移'),
+                            selectedTemplateSheet.builtin === false
+                              ? h('button', {
+                                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
+                                  onClick: () => onTemplateRemoveSheet(selectedTemplateIndex),
+                                }, '删除此表')
+                              : null))
+                      : h('div', { className: 'sj-inject-hint' }, '还没有表格，点「新增表格」开始。'))
+                : h('div', { className: 'sj-inject-hint' }, template ? '正在准备模板编辑…' : '尚未读取到当前模板，可点「刷新」重试。'),
+              h('div', { className: 'sj-template-save' },
+                h('label', { className: 'sj-field' },
+                  h('span', { className: 'sj-label' }, '另存为新的全局预设（名称）'),
+                  h('input', { className: 'sj-input', value: templateNameDraft, disabled: templateBusy, placeholder: '例如：带人物志模板', onChange: event => setTemplateNameDraft(event.target.value) })),
+                h('div', { className: 'sj-actions' },
+                  h('button', {
+                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || !templateForm,
+                    onClick: onRestoreTemplateForm,
+                  }, '还原'),
+                  h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || !templateForm, onClick: onSaveTemplatePreset }, templateBusy ? '处理中…' : '另存为全局预设'),
+                  h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: templateBusy || !templateForm, onClick: onSaveTemplateOverride }, '保存为本局覆盖'))))
           : null,
         ),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'update', role: 'tabpanel', style: { display: activeTab === 'update' ? 'flex' : 'none' } },

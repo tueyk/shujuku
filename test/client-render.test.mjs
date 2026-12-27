@@ -1611,7 +1611,7 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
   harness.unmount()
 })
 
-test('client.js Panel 数据表：只读视图显示每个字段的键名，含可选字段与空值占位', async () => {
+test('client.js Panel 数据表：只读视图逐项显示中文名与值，不显示英文键名，含可选字段与空值占位', async () => {
   let moduleDef = null
   const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
   new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
@@ -1647,7 +1647,7 @@ test('client.js Panel 数据表：只读视图显示每个字段的键名，含�
   const panel = elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'tables')
   assert.ok(panel, '应存在数据表页签面板')
   const text = textOf(panel)
-  const expectedKeys = [
+  const hiddenKeys = [
     'baseline_time', 'time_mode', 'current_location', 'cur_time', 'prev_scene_time', 'elapsed_time',
     'char_name', 'gender_age', 'gender', 'age_anchor', 'appearance', 'occupation', 'past_experience', 'personality',
     'option_1', 'option_2', 'option_3', 'option_4',
@@ -1657,12 +1657,12 @@ test('client.js Panel 数据表：只读视图显示每个字段的键名，含�
     'name', 'is_absent', 'brief_intro', 'key_items',
   ]
   const keyCodes = elementsOf(panel).filter(el => el.type === 'code' && el.props?.className === 'sj-key').map(textOf)
-  for (const key of expectedKeys) {
-    assert.ok(keyCodes.includes(key), `数据表只读视图应显示字段键名 ${key}`)
-    assert.ok(text.includes(key), `数据表文本应包含键名 ${key}`)
-  }
+  assert.equal(keyCodes.length, 0)
+  for (const key of hiddenKeys) assert.ok(!text.includes(key), `数据表只读视图不应显示英文键名 ${key}`)
   // 中文标签、字段值与可选字段内容照常显示
-  assert.ok(text.includes('当前地点'))
+  for (const label of ['计时基线', '时间模式', '当前地点', '当前时间', '上轮场景时间', '经过的时间', '人物名称', '性别/年龄', '性别', '年龄锚点', '外貌特征', '职业/身份', '过往经历', '性格特点', '选项一', '选项四', '技能名称', '技能类型', '技能等级/阶段', '效果描述', '物品名称', '数量', '描述/效果', '分类', '任务名称', '任务类型', '发布者', '详细描述', '当前进度', '任务时限', '奖励', '惩罚', '姓名', '是否离场', '一句话介绍', '持有重要物品']) {
+    assert.ok(text.includes(label), `数据表只读视图应显示中文标签 ${label}`)
+  }
   assert.ok(text.includes('城东·诊所'))
   assert.ok(text.includes('出生时刻 0380-10-20 09:00'))
   assert.ok(text.includes('32岁（对应 0407-10-20 09:00）'))
@@ -1672,5 +1672,175 @@ test('client.js Panel 数据表：只读视图显示每个字段的键名，含�
   assert.ok(text.includes('林默'))
   // 空字段显示占位符（如任务的奖励/惩罚为空）
   assert.ok(text.includes('—'))
+  harness.unmount()
+})
+
+test('client.js Panel 模板页签：结构化表单编辑自定义表、字段与更新节奏并保存', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const mod = moduleDef.factory(name => {
+    assert.equal(name, 'react')
+    return harness.React
+  })
+  const { Panel } = mod.__test
+  const view = fullView()
+  view.template = {
+    version: 1,
+    sheets: [
+      { key: 'chronicle', builtin: true, name: '纪要', update: { auto: true, frequency: 1, skipFloors: 0 } },
+      { key: 'globalState', builtin: true, name: '全局数据', update: { auto: true, frequency: 1, skipFloors: 0 } },
+      {
+        key: 'relations', builtin: false, name: '人物志',
+        columns: [{ key: 'name', name: '姓名' }, { key: 'note', name: '备注' }],
+        initialRows: [{ __rowId: 'r_init', name: '默认人物', note: '预置' }],
+        update: { auto: true, frequency: 1, skipFloors: 0 },
+      },
+    ],
+  }
+  view.templateInfo = { mode: 'inherit', presetName: '默认模板', source: 'inherit', selection: { mode: 'inherit', presetName: '' } }
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args ? structuredClone(args) : args })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/templates') {
+        return { ok: true, activePreset: '默认模板', presets: [{ name: '默认模板', template: view.template }], gameMode: view.templateInfo.mode, gamePresetName: '', template: view.template }
+      }
+      if (route === 'shujuku/set-game-template') {
+        if (args.mode === 'override') {
+          view.template = structuredClone(args.template)
+          view.templateInfo = { ...view.templateInfo, mode: 'override', source: 'override' }
+        }
+        return { ok: true, mode: args.mode, template: structuredClone(view.template) }
+      }
+      if (route === 'shujuku/save-template-preset') return { ok: true, name: args.name }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, tables: [], reason: '测试' }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const templateTab = elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'template')
+  templateTab.props.onClick()
+  tree = harness.render(render)
+  const panel = () => {
+    const node = elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'template')
+    assert.ok(node, '应存在模板页签面板')
+    return node
+  }
+  // 参照上游可视化表格编辑器：表格列表 + 单表编辑；不再使用 JSON 文本域，也不向用户展示英文标识。
+  assert.equal(elementsOf(panel()).filter(el => el.type === 'textarea').length, 0)
+  const navButtons = () => elementsOf(panel()).filter(el => el.props?.['data-template-sheet'])
+  assert.deepEqual(navButtons().map(textOf), ['纪要系统表', '全局数据系统表', '人物志自定义表 · 2 列'])
+  for (const english of ['name', 'note', 'field_', 'relations', 'chronicle', 'globalState', 'custom_']) {
+    assert.ok(!textOf(panel()).includes(english), `模板编辑不应显示英文标识 ${english}`)
+  }
+  const columnInputs = () => elementsOf(panel()).filter(el => typeof el.props?.['aria-label'] === 'string' && /^字段 \d+ 名称$/.test(el.props['aria-label']))
+  // 默认选中第一张表（系统表）：只读表名、没有列编辑
+  assert.ok(textOf(panel()).includes('系统表的字段固定'))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '人物志 表名'), undefined)
+  assert.equal(columnInputs().length, 0)
+  // 点击表格列表切到自定义表
+  navButtons().find(el => el.props['data-template-sheet'] === 'relations').props.onClick()
+  tree = harness.render(render)
+  assert.equal(navButtons().find(el => el.props['data-template-sheet'] === 'relations').props['aria-selected'], 'true')
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '人物志 表名').props.value, '人物志')
+  assert.deepEqual(columnInputs().map(el => el.props.value), ['姓名', '备注'])
+
+  // 改自定义表名与字段
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '人物志 表名').props.onChange({ target: { value: '关系人物' } })
+  tree = harness.render(render)
+  assert.ok(textOf(panel()).includes('未保存'))
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '字段 1 名称').props.onChange({ target: { value: '名字' } })
+  tree = harness.render(render)
+  buttonByLabel(panel(), '新增列').props.onClick()
+  tree = harness.render(render)
+  assert.equal(columnInputs().length, 3)
+  assert.equal(columnInputs()[2].props.value, '新字段 3')
+  columnInputs()[2].props.onChange({ target: { value: '关系' } })
+  tree = harness.render(render)
+  assert.ok(!textOf(panel()).includes('field_3'))
+
+  // 改更新节奏：取消自动、每 3 楼、跳过最近 2 楼
+  const autoBox = elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 自动更新')
+  assert.equal(autoBox.props.checked, true)
+  autoBox.props.onChange({ target: { checked: false } })
+  tree = harness.render(render)
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 更新频率').props.onChange({ target: { value: '3' } })
+  tree = harness.render(render)
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 跳过楼层').props.onChange({ target: { value: '2' } })
+  tree = harness.render(render)
+
+  // 上移：每次上移一位，选中状态跟随该表；点两次后成为第一张
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 上移').props.onClick()
+  tree = harness.render(render)
+  assert.equal(navButtons()[1].props['data-template-sheet'], 'relations')
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 上移').props.onClick()
+  tree = harness.render(render)
+  assert.equal(navButtons()[0].props['data-template-sheet'], 'relations')
+  assert.equal(navButtons()[0].props['aria-selected'], 'true')
+
+  // 新增表格后自动选中新表；删除当前表后回落
+  buttonByLabel(panel(), '新增表格').props.onClick()
+  tree = harness.render(render)
+  assert.ok(navButtons().some(el => textOf(el).includes('自定义表 1')))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '自定义表 1 表名').props.value, '自定义表 1')
+  assert.equal(columnInputs().length, 1)
+  assert.equal(columnInputs()[0].props.value, '新字段')
+  buttonByLabel(panel(), '删除此表').props.onClick()
+  tree = harness.render(render)
+  assert.ok(!navButtons().some(el => textOf(el).includes('自定义表 1')))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
+
+  // 保存为本局覆盖：提交的是结构化模板，含改名、字段、更新节奏与保留的初始行
+  await buttonByLabel(panel(), '保存为本局覆盖').props.onClick()
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const saved = calls.filter(call => call.route === 'shujuku/set-game-template').pop()
+  assert.equal(saved.args.mode, 'override')
+  assert.equal(saved.args.template.sheets[0].key, 'relations')
+  assert.equal(saved.args.template.sheets[0].name, '关系人物')
+  assert.deepEqual(saved.args.template.sheets[0].columns.map(column => [column.key, column.name]), [['name', '名字'], ['note', '备注'], ['field_3', '关系']])
+  assert.deepEqual(saved.args.template.sheets[0].update, { auto: false, frequency: 3, skipFloors: 2 })
+  assert.deepEqual(saved.args.template.sheets[0].initialRows, [{ __rowId: 'r_init', name: '默认人物', note: '预置' }])
+  assert.equal(saved.args.template.sheets.length, 3)
+  assert.ok(textOf(tree).includes('已把当前模板保存为本局覆盖'))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
+
+  // 另存为全局预设：带名称提交，不改变当前表单
+  elementsOf(panel()).find(el => el.props?.placeholder === '例如：带人物志模板').props.onChange({ target: { value: '我的模板' } })
+  tree = harness.render(render)
+  await buttonByLabel(panel(), '另存为全局预设').props.onClick()
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const preset = calls.filter(call => call.route === 'shujuku/save-template-preset').pop()
+  assert.equal(preset.args.name, '我的模板')
+  assert.equal(preset.args.activate, false)
+  assert.equal(preset.args.template.sheets[0].name, '关系人物')
+  assert.ok(textOf(tree).includes('已保存模板预设「我的模板」'))
+
+  // 还原：回到当前生效模板
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.onChange({ target: { value: '临时名' } })
+  tree = harness.render(render)
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '临时名 表名').props.value, '临时名')
+  buttonByLabel(panel(), '还原').props.onClick()
+  tree = harness.render(render)
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
+  assert.ok(!textOf(panel()).includes('有未保存的修改'))
   harness.unmount()
 })
