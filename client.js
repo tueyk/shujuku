@@ -552,6 +552,8 @@ window.__ModuleLoader__.load({
       const templateJson = template ? JSON.stringify(template) : ''
       const templateSheets = Array.isArray(template?.sheets) ? template.sheets : []
       const templateFormSheets = Array.isArray(templateForm?.sheets) ? templateForm.sheets : []
+      const templateRemovedBuiltins = (Array.isArray(templateForm?.removedBuiltins) ? templateForm.removedBuiltins : [])
+        .filter(key => Boolean(DEFAULT_SHEET_BY_KEY[key]))
       const selectedTemplateSheet = templateFormSheets.find(sheet => sheet.key === templateSelected) || templateFormSheets[0] || null
       const selectedTemplateIndex = selectedTemplateSheet ? templateFormSheets.indexOf(selectedTemplateSheet) : -1
       const customSheets = templateSheets.filter(sheet => sheet && sheet.builtin === false)
@@ -1284,9 +1286,39 @@ window.__ModuleLoader__.load({
         setTemplateSelected(key)
       }
 
-      const onTemplateRemoveSheet = index => updateTemplateSheets(sheets => (
-        sheets[index]?.builtin === false ? sheets.filter((_, i) => i !== index) : sheets
-      ))
+      const onTemplateRemoveSheet = index => {
+        const sheet = templateFormSheets[index]
+        if (!sheet) return
+        setTemplateDirty(true)
+        setTemplateForm(prev => {
+          if (!prev || !Array.isArray(prev.sheets)) return prev
+          const sheets = prev.sheets.filter((_, i) => i !== index)
+          if (sheet.builtin !== true) return { ...prev, sheets }
+          const removed = Array.isArray(prev.removedBuiltins) ? prev.removedBuiltins : []
+          return { ...prev, sheets, removedBuiltins: [...new Set([...removed, sheet.key])] }
+        })
+        setTemplateSelected('')
+      }
+
+      const onTemplateRestoreBuiltin = key => {
+        if (!DEFAULT_SHEET_BY_KEY[key]) return
+        setTemplateDirty(true)
+        setTemplateForm(prev => {
+          if (!prev) return prev
+          const sheets = Array.isArray(prev.sheets) ? prev.sheets : []
+          if (sheets.some(sheet => sheet.key === key)) return prev
+          const removed = (Array.isArray(prev.removedBuiltins) ? prev.removedBuiltins : []).filter(item => item !== key)
+          const restored = {
+            key, builtin: true, name: DEFAULT_SHEET_BY_KEY[key],
+            columns: defaultTemplateColumns(key), update: { auto: true, frequency: 1, skipFloors: 0 },
+          }
+          const next = { ...prev, sheets: [...sheets, restored] }
+          if (removed.length) next.removedBuiltins = removed
+          else delete next.removedBuiltins
+          return next
+        })
+        setTemplateSelected(key)
+      }
 
       const onTemplateAddColumn = index => updateTemplateSheet(index, sheet => {
         const columns = Array.isArray(sheet.columns) ? sheet.columns.slice() : []
@@ -1770,6 +1802,10 @@ window.__ModuleLoader__.load({
         if (!sheet || !sheet.name || sheet.name === DEFAULT_SHEET_BY_KEY[key]) return fallback
         return sheet.name.endsWith('表') ? sheet.name : `${sheet.name}表`
       }
+      const builtinActive = key => {
+        const removed = view?.template?.removedBuiltins
+        return !(Array.isArray(removed) && removed.includes(key))
+      }
       const displayCell = (key, value) => {
         if (key === 'age_anchor') return formatAgeAnchor(value)
         if (key === 'time_mode') return value === 'managed' ? '代码计时' : value
@@ -1983,6 +2019,15 @@ window.__ModuleLoader__.load({
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: templateBusy || templateFormSheets.length >= 24, onClick: onTemplateAddSheet,
                       }, '新增表格')),
+                    templateRemovedBuiltins.length
+                      ? h('div', { className: 'sj-template-presets' },
+                          h('span', { className: 'sj-label' }, '已删除的系统表'),
+                          templateRemovedBuiltins.map(key => h('button', {
+                            key, type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
+                            'aria-label': `恢复系统表 ${DEFAULT_SHEET_BY_KEY[key]}`,
+                            onClick: () => onTemplateRestoreBuiltin(key),
+                          }, `恢复${DEFAULT_SHEET_BY_KEY[key]}`)))
+                      : null,
                     selectedTemplateSheet
                       ? h('div', { className: 'sj-viz-panel', 'data-template-editor': selectedTemplateSheet.key },
                           h('div', { className: 'sj-viz-panel-title' }, '基本信息与列定义'),
@@ -2041,12 +2086,10 @@ window.__ModuleLoader__.load({
                               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || selectedTemplateIndex >= templateFormSheets.length - 1,
                               'aria-label': `${selectedTemplateSheet.name || '表'} 下移`, onClick: () => onTemplateMoveSheet(selectedTemplateIndex, 1),
                             }, '下移'),
-                            selectedTemplateSheet.builtin === false
-                              ? h('button', {
-                                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
-                                  onClick: () => onTemplateRemoveSheet(selectedTemplateIndex),
-                                }, '删除此表')
-                              : null))
+                            h('button', {
+                              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
+                              onClick: () => onTemplateRemoveSheet(selectedTemplateIndex),
+                            }, '删除此表')))
                       : h('div', { className: 'sj-inject-hint' }, '还没有表格，点「新增表格」开始。'))
                 : h('div', { className: 'sj-inject-hint' }, template ? '正在准备模板编辑…' : '尚未读取到当前模板，可点「刷新」重试。'),
               h('div', { className: 'sj-template-save' },
@@ -2184,7 +2227,7 @@ window.__ModuleLoader__.load({
           : null,
         ),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'tables', role: 'tabpanel', style: { display: activeTab === 'tables' ? 'flex' : 'none' } },
-        view
+        view && builtinActive('globalState')
           ? h('div', { className: 'sj-global' },
               editing === '__global__' && globalDraft
                 ? h(React.Fragment, null,
@@ -2265,7 +2308,7 @@ window.__ModuleLoader__.load({
                             : null)
                       : h('div', { className: 'sj-global-empty' }, '尚未生成全局数据，可点「新建」手工填写。')))
           : null,
-        view
+        view && builtinActive('protagonist')
           ? h('div', { className: 'sj-global' },
               editing === '__protagonist__' && protagonistDraft
                 ? h(React.Fragment, null,
@@ -2306,7 +2349,7 @@ window.__ModuleLoader__.load({
                           ...templateColumnsFor('protagonist').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, protagonist[column.key]))))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成主角信息，可点「新建」手工填写。')))
           : null,
-        view
+        view && builtinActive('options')
           ? h('div', { className: 'sj-global' },
               editing === '__options__' && optionsDraft
                 ? h(React.Fragment, null,
@@ -2328,7 +2371,7 @@ window.__ModuleLoader__.load({
                           ...templateColumnsFor('options').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, options[column.key]))))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，可点「新建」手工填写，或整理后显示。')))
           : null,
-        view
+        view && builtinActive('protagonistSkills')
           ? h('div', { className: 'sj-global' },
               editing === '__skills__' && Array.isArray(skillsDraft)
                 ? h(React.Fragment, null,
@@ -2373,7 +2416,7 @@ window.__ModuleLoader__.load({
                           ...templateColumnsFor('protagonistSkills').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, skill[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。')))
           : null,
-        view
+        view && builtinActive('inventory')
           ? h('div', { className: 'sj-global' },
               editing === '__inventory__' && Array.isArray(inventoryDraft)
                 ? h(React.Fragment, null,
@@ -2414,7 +2457,7 @@ window.__ModuleLoader__.load({
                           ...templateColumnsFor('inventory').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, item[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。')))
           : null,
-        view
+        view && builtinActive('quests')
           ? h('div', { className: 'sj-global' },
               editing === '__quests__' && Array.isArray(questsDraft)
                 ? h(React.Fragment, null,
@@ -2458,7 +2501,7 @@ window.__ModuleLoader__.load({
                           ...templateColumnsFor('quests').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, quest[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。')))
           : null,
-        view
+        view && builtinActive('importantCharacters')
           ? h('div', { className: 'sj-global' },
               editing === '__characters__' && Array.isArray(charactersDraft)
                 ? h(React.Fragment, null,

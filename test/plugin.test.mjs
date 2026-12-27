@@ -3962,3 +3962,88 @@ test('模板列：系统表可改表名、字段名、增删列，提示词、�
   assert.ok(section.includes('地阶'))
   assert.ok(!section.includes('| 技能等级/阶段 |'))
 })
+
+test('模板删除系统表：removedBuiltins 生效，提示词、提交格式、视图与注入都不再包含被删表', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：主角在茶馆听书。', 'v1', '听书')
+  await callHost(host, 'save-template-preset', {
+    name: '精简模板',
+    template: { version: 1, sheets: [], removedBuiltins: ['options', 'inventory', 'importantCharacters'] },
+    activate: true,
+  })
+  const listed = await callHost(host, 'templates', { gameId: GAME })
+  assert.deepEqual(listed.template.removedBuiltins, ['options', 'inventory', 'importantCharacters'])
+  assert.equal(listed.template.sheets.length, 5)
+  assert.deepEqual(listed.template.sheets.map(sheet => sheet.key).sort(), ['chronicle', 'globalState', 'protagonist', 'protagonistSkills', 'quests'])
+  assert.equal(listed.template.sheets.every(sheet => Array.isArray(sheet.columns) && sheet.columns.length > 0), true)
+
+  let schema = null
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    schema = tool.parameters
+    assert.ok(input.prompt.includes('纪要表'))
+    assert.ok(!input.prompt.includes('选项表'))
+    assert.ok(!input.prompt.includes('背包物品表'))
+    assert.ok(!input.prompt.includes('重要角色表'))
+    assert.ok(input.prompt.includes('提交方式'))
+    const args = completeSubmission([fields(1)])
+    delete args.options
+    delete args.inventory
+    delete args.important_characters
+    const result = await tool.execute(args)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: '已提交' }
+  })
+  assert.equal((await callHost(host, 'summarize', { gameId: GAME })).ok, true)
+  assert.equal(schema.properties.options, undefined)
+  assert.equal(schema.properties.inventory, undefined)
+  assert.equal(schema.properties.important_characters, undefined)
+  assert.ok(schema.properties.quests)
+  assert.ok(!schema.required.includes('options'))
+  assert.ok(!schema.required.includes('inventory'))
+  assert.ok(!schema.required.includes('important_characters'))
+
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.options, null)
+  assert.equal(view.inventory, null)
+  assert.equal(view.importantCharacters, null)
+  assert.ok(view.protagonist)
+  assert.deepEqual(view.template.removedBuiltins, ['options', 'inventory', 'importantCharacters'])
+  const section = await host.turnSectionDef.text({ gameId: GAME, turn: 2, input: '继续' })
+  assert.ok(section.includes('# 主角信息表'))
+  assert.ok(!section.includes('# 选项表'))
+  assert.ok(!section.includes('# 背包物品表'))
+  assert.ok(!section.includes('# 重要角色表'))
+  assert.ok(!section.includes('<已登场角色>'))
+
+  // 删除纪要表后：服务端不再要求 rows/big_summary，也不再写纪要，仍能更新其它启用的表
+  await callHost(host, 'save-template-preset', {
+    name: '无纪要模板',
+    template: { version: 1, sheets: [], removedBuiltins: ['chronicle', 'options', 'inventory', 'importantCharacters'] },
+    activate: true,
+  })
+  host.addTurn('第三轮正文：主角继续听书。', 'v1', '继续')
+  let schemaNoChronicle = null
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    schemaNoChronicle = tool.parameters
+    const args = completeSubmission([], { protagonist: { char_name: '沈砚', gender_age: '男/28', appearance: '', occupation: '', past_experience: '', personality: '' } })
+    delete args.rows
+    delete args.options
+    delete args.inventory
+    delete args.important_characters
+    const result = await tool.execute(args)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: '已提交' }
+  })
+  assert.equal((await callHost(host, 'summarize', { gameId: GAME })).ok, true)
+  assert.equal(schemaNoChronicle.properties.rows, undefined)
+  assert.equal(schemaNoChronicle.properties.big_summary, undefined)
+  assert.ok(!schemaNoChronicle.required.includes('rows'))
+  const viewNoChronicle = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(viewNoChronicle.rows.length, 0)
+  assert.equal(viewNoChronicle.protagonist.char_name, '沈砚')
+  const sectionNoChronicle = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' })
+  assert.ok(!sectionNoChronicle.includes('<记忆回溯>'))
+  assert.ok(sectionNoChronicle.includes('# 主角信息表'))
+})

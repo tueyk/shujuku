@@ -1977,3 +1977,97 @@ test('client.js Panel 数据表：系统表按模板列显示与编辑（改表�
   assert.equal(skillsCall.args.rows[0].skill_level, '熟练')
   harness.unmount()
 })
+
+test('client.js Panel：系统表可删除与恢复；被删除的系统表卡片不显示', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const mod = moduleDef.factory(name => {
+    assert.equal(name, 'react')
+    return harness.React
+  })
+  const { Panel } = mod.__test
+  const view = fullView()
+  const defaultKeys = ['chronicle', 'globalState', 'protagonist', 'options', 'protagonistSkills', 'quests', 'importantCharacters']
+  const sheetNames = { chronicle: '纪要', globalState: '全局数据', protagonist: '主角', options: '选项', protagonistSkills: '主角技能', quests: '任务与事件', importantCharacters: '重要角色' }
+  view.template = {
+    version: 1,
+    sheets: defaultKeys.map(key => ({ key, builtin: true, name: sheetNames[key], update: { auto: true, frequency: 1, skipFloors: 0 } })),
+    removedBuiltins: ['inventory'],
+  }
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args ? structuredClone(args) : args })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: view.template }
+      if (route === 'shujuku/set-game-template') return { ok: true, mode: args.mode, template: args.template }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, tables: [], reason: '测试' }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const tablesPanel = () => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'tables')
+  const tableText = () => textOf(tablesPanel())
+  assert.ok(tableText().includes('全局数据表'))
+  assert.ok(tableText().includes('主角技能表'))
+  assert.ok(!tableText().includes('背包物品表'))
+  assert.ok(!tableText().includes('铜钥匙'))
+
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'template').props.onClick()
+  tree = harness.render(render)
+  const panel = () => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'template')
+  const navKeys = () => elementsOf(panel()).filter(el => el.props?.['data-template-sheet']).map(el => el.props['data-template-sheet'])
+  assert.ok(!navKeys().includes('inventory'))
+  assert.ok(textOf(panel()).includes('已删除的系统表'))
+  // 恢复背包物品：回到表列表并带默认列
+  buttonByLabel(panel(), '恢复背包物品').props.onClick()
+  tree = harness.render(render)
+  assert.ok(navKeys().includes('inventory'))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '背包物品 表名').props.value, '背包物品')
+  assert.deepEqual(elementsOf(panel()).filter(el => /^字段 \d+ 名称$/.test(el.props?.['aria-label'] || '')).map(el => el.props.value), ['物品名称', '数量', '描述/效果', '分类'])
+  // 再删除；并选中全局数据删除
+  buttonByLabel(panel(), '删除此表').props.onClick()
+  tree = harness.render(render)
+  assert.ok(!navKeys().includes('inventory'))
+  assert.ok(textOf(panel()).includes('已删除的系统表'))
+  elementsOf(panel()).find(el => el.props?.['data-template-sheet'] === 'globalState').props.onClick()
+  tree = harness.render(render)
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '全局数据 表名').props.value
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '全局数据 上移') // 存在操作
+  buttonByLabel(panel(), '删除此表').props.onClick()
+  tree = harness.render(render)
+  assert.ok(!navKeys().includes('globalState'))
+  // 还原可撤销草稿中的删除
+  buttonByLabel(panel(), '还原').props.onClick()
+  tree = harness.render(render)
+  assert.ok(navKeys().includes('globalState'))
+  assert.ok(!navKeys().includes('inventory'))
+  // 保存删除
+  elementsOf(panel()).find(el => el.props?.['data-template-sheet'] === 'globalState').props.onClick()
+  tree = harness.render(render)
+  buttonByLabel(panel(), '删除此表').props.onClick()
+  tree = harness.render(render)
+  await buttonByLabel(panel(), '保存为本局覆盖').props.onClick()
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const saved = calls.filter(call => call.route === 'shujuku/set-game-template').pop()
+  assert.ok(saved.args.template.removedBuiltins.includes('globalState'))
+  assert.ok(saved.args.template.removedBuiltins.includes('inventory'))
+  assert.ok(!saved.args.template.sheets.some(sheet => sheet.key === 'globalState' || sheet.key === 'inventory'))
+  assert.equal(saved.args.template.sheets.length, 6)
+  harness.unmount()
+})

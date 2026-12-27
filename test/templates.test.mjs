@@ -163,3 +163,21 @@ test('更新配置校验：只接受整数与边界内数值', () => {
   assert.throws(() => validateUpdateSettingsPatch({ updateBatchSize: 51 }), /整数/)
   assert.throws(() => validateUpdateSettingsPatch(null), /无效/)
 })
+
+test('模板列：系统表可删除，removedBuiltins 记住被删表且不再自动补回', () => {
+  const template = normalizeTemplate({
+    version: 1,
+    sheets: [{ key: 'protagonistSkills', builtin: true, name: '功法', columns: [{ key: 'skill_name', name: '名称' }] }],
+    removedBuiltins: ['options', 'inventory', 'not-a-table'],
+  })
+  assert.deepEqual(template.removedBuiltins, ['options', 'inventory'])
+  assert.equal(template.sheets.some(sheet => sheet.key === 'options'), false)
+  assert.equal(template.sheets.some(sheet => sheet.key === 'inventory'), false)
+  assert.equal(template.sheets.some(sheet => sheet.key === 'protagonistSkills'), true)
+  assert.equal(template.sheets.some(sheet => sheet.key === 'protagonist'), true)
+  assert.equal(template.sheets.find(sheet => sheet.key === 'protagonistSkills').name, '功法')
+  // 旧模板不带 removedBuiltins 时仍补全缺失的系统表
+  const legacy = normalizeTemplate({ version: 1, sheets: [] })
+  assert.equal(legacy.sheets.length, 8)
+  assert.equal(legacy.removedBuiltins, undefined)
+})
