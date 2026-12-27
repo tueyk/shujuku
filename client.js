@@ -80,6 +80,11 @@ window.__ModuleLoader__.load({
 .sj-global-label { color: var(--sj-muted); font-size: 11px; white-space: nowrap; }
 .sj-global-value { word-break: break-word; }
 .sj-global-empty { grid-column: 1 / -1; color: var(--sj-muted); font-size: 11px; }
+.sj-key {
+  margin-left: 5px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px; font-weight: 400; letter-spacing: 0; white-space: nowrap; opacity: 0.8;
+}
+.sj-view-sep { grid-column: 1 / -1; border-top: 1px solid var(--sj-border); margin: 3px 0; }
 .sj-skill-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border: 1px solid var(--sj-border); border-radius: 8px; }
 .sj-skill-row .sj-input { flex: 1 1 100px; min-width: 0; }
 .sj-anchor-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; }
@@ -1560,7 +1565,7 @@ window.__ModuleLoader__.load({
             }))
 
       const renderGlobalField = (key, label, placeholder, readOnly = false) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-        h('span', { className: 'sj-label' }, label),
+        h('span', { className: 'sj-label' }, label, h('code', { className: 'sj-key' }, key)),
         h('input', {
           className: 'sj-input', type: 'text', value: globalDraft?.[key] ?? '', placeholder: placeholder || '', disabled: saving || readOnly,
           onChange: event => setGlobalDraft(prev => ({ ...prev, [key]: event.target.value })),
@@ -1569,7 +1574,7 @@ window.__ModuleLoader__.load({
       const renderProtagonistField = (key, label, placeholder) => {
         const anchored = key === 'gender_age' && Boolean(protagonistDraft?.age_anchor)
         return h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-          h('span', { className: 'sj-label' }, anchored ? '性别/年龄（由年龄锚点自动计算）' : label),
+          h('span', { className: 'sj-label' }, anchored ? '性别/年龄（由年龄锚点自动计算）' : label, h('code', { className: 'sj-key' }, key)),
           h('input', {
             className: 'sj-input', type: 'text', value: protagonistDraft?.[key] ?? '',
             placeholder: anchored ? '由年龄锚点自动计算' : placeholder || '', disabled: saving || anchored,
@@ -1628,7 +1633,7 @@ window.__ModuleLoader__.load({
       }
 
       const renderOptionsField = (key, label) => h('label', { className: 'sj-field', key, style: { gridColumn: '1 / -1' } },
-        h('span', { className: 'sj-label' }, label),
+        h('span', { className: 'sj-label' }, label, h('code', { className: 'sj-key' }, key)),
         h('input', {
           className: 'sj-input', type: 'text', value: optionsDraft?.[key] ?? '', placeholder: '第三人称行动选项，1–120 字', disabled: saving,
           onChange: event => setOptionsDraft(prev => ({ ...prev, [key]: event.target.value })),
@@ -1638,6 +1643,18 @@ window.__ModuleLoader__.load({
         if (!snapshot) return base
         const floor = floorOf(snapshot.turn)
         return floor > 0 ? `${base}（第 ${floor} 楼更新）` : base
+      }
+
+      // 数据表只读视图：每个字段显示中文名与对应键名；空值显示为「—」。
+      const fieldView = (label, key, value) => [
+        h('span', { className: 'sj-global-label', key: `label-${key}` }, label, h('code', { className: 'sj-key' }, key)),
+        h('span', { className: 'sj-global-value', key: `value-${key}` }, value === undefined || value === null || value === '' ? '—' : String(value)),
+      ]
+      const formatAgeAnchor = anchor => {
+        if (!anchor || typeof anchor !== 'object') return anchor ?? ''
+        if (anchor.kind === 'birth') return `出生时刻 ${anchor.time || '—'}`
+        if (anchor.kind === 'age') return `${anchor.value}${anchor.unit || ''}（对应 ${anchor.time || '—'}${anchor.approximate === false ? '' : '，约数'}）`
+        return JSON.stringify(anchor)
       }
 
       if (hostGate && hostGate.allowed === false) {
@@ -1964,20 +1981,12 @@ window.__ModuleLoader__.load({
                           : null)),
                     globalState
                       ? h(React.Fragment, null,
-                          ...(globalManaged
-                            ? [
-                                h('span', { className: 'sj-global-label' }, '计时基线'),
-                                h('span', { className: 'sj-global-value' }, globalState.baseline_time),
-                              ]
-                            : []),
-                          h('span', { className: 'sj-global-label' }, '当前地点'),
-                          h('span', { className: 'sj-global-value' }, globalState.current_location),
-                          h('span', { className: 'sj-global-label' }, '当前时间'),
-                          h('span', { className: 'sj-global-value' }, globalState.cur_time),
-                          h('span', { className: 'sj-global-label' }, '上轮场景时间'),
-                          h('span', { className: 'sj-global-value' }, globalState.prev_scene_time || '—'),
-                          h('span', { className: 'sj-global-label' }, '经过的时间'),
-                          h('span', { className: 'sj-global-value' }, globalState.elapsed_time),
+                          ...(globalManaged ? fieldView('计时基线', 'baseline_time', globalState.baseline_time) : []),
+                          ...(globalState.time_mode ? fieldView('时间模式', 'time_mode', globalState.time_mode) : []),
+                          ...fieldView('当前地点', 'current_location', globalState.current_location),
+                          ...fieldView('当前时间', 'cur_time', globalState.cur_time),
+                          ...fieldView('上轮场景时间', 'prev_scene_time', globalState.prev_scene_time),
+                          ...fieldView('经过的时间', 'elapsed_time', globalState.elapsed_time),
                           calibratingTime
                             ? h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1', alignItems: 'center' } },
                                 h('select', {
@@ -2054,18 +2063,14 @@ window.__ModuleLoader__.load({
                       }, protagonist ? '编辑' : '新建')),
                     protagonist
                       ? h(React.Fragment, null,
-                          h('span', { className: 'sj-global-label' }, '人物名称'),
-                          h('span', { className: 'sj-global-value' }, protagonist.char_name),
-                          h('span', { className: 'sj-global-label' }, '性别/年龄'),
-                          h('span', { className: 'sj-global-value' }, protagonist.gender_age || '—'),
-                          h('span', { className: 'sj-global-label' }, '外貌特征'),
-                          h('span', { className: 'sj-global-value' }, protagonist.appearance || '—'),
-                          h('span', { className: 'sj-global-label' }, '职业/身份'),
-                          h('span', { className: 'sj-global-value' }, protagonist.occupation || '—'),
-                          h('span', { className: 'sj-global-label' }, '过往经历'),
-                          h('span', { className: 'sj-global-value' }, protagonist.past_experience || '—'),
-                          h('span', { className: 'sj-global-label' }, '性格特点'),
-                          h('span', { className: 'sj-global-value' }, protagonist.personality || '—'))
+                          ...fieldView('人物名称', 'char_name', protagonist.char_name),
+                          ...fieldView('性别/年龄', 'gender_age', protagonist.gender_age),
+                          ...(protagonist.gender ? fieldView('性别', 'gender', protagonist.gender) : []),
+                          ...(protagonist.age_anchor ? fieldView('年龄锚点', 'age_anchor', formatAgeAnchor(protagonist.age_anchor)) : []),
+                          ...fieldView('外貌特征', 'appearance', protagonist.appearance),
+                          ...fieldView('职业/身份', 'occupation', protagonist.occupation),
+                          ...fieldView('过往经历', 'past_experience', protagonist.past_experience),
+                          ...fieldView('性格特点', 'personality', protagonist.personality))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成主角信息，可点「新建」手工填写。')))
           : null,
         view
@@ -2090,14 +2095,10 @@ window.__ModuleLoader__.load({
                       }, options ? '编辑' : '新建')),
                     options
                       ? h(React.Fragment, null,
-                          h('span', { className: 'sj-global-label' }, '选项一'),
-                          h('span', { className: 'sj-global-value' }, options.option_1),
-                          h('span', { className: 'sj-global-label' }, '选项二'),
-                          h('span', { className: 'sj-global-value' }, options.option_2),
-                          h('span', { className: 'sj-global-label' }, '选项三'),
-                          h('span', { className: 'sj-global-value' }, options.option_3),
-                          h('span', { className: 'sj-global-label' }, '选项四'),
-                          h('span', { className: 'sj-global-value' }, options.option_4))
+                          ...fieldView('选项一', 'option_1', options.option_1),
+                          ...fieldView('选项二', 'option_2', options.option_2),
+                          ...fieldView('选项三', 'option_3', options.option_3),
+                          ...fieldView('选项四', 'option_4', options.option_4))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，可点「新建」手工填写，或整理后显示。')))
           : null,
         view
@@ -2144,8 +2145,11 @@ window.__ModuleLoader__.load({
                       }, skills ? '编辑' : '新建')),
                     skills && skills.rows.length
                       ? h(React.Fragment, null, skills.rows.map((skill, index) => h(React.Fragment, { key: `${skill.skill_name}-${index}` },
-                          h('span', { className: 'sj-global-label' }, skill.skill_type),
-                          h('span', { className: 'sj-global-value' }, `${skill.skill_name}${skill.skill_level ? ` · ${skill.skill_level}` : ''}${skill.effect_desc ? ` — ${skill.effect_desc}` : ''}`))))
+                          ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
+                          ...fieldView('技能名称', 'skill_name', skill.skill_name),
+                          ...fieldView('技能类型', 'skill_type', skill.skill_type),
+                          ...fieldView('技能等级/阶段', 'skill_level', skill.skill_level),
+                          ...fieldView('效果描述', 'effect_desc', skill.effect_desc))))
                       : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。')))
           : null,
         view
@@ -2192,8 +2196,11 @@ window.__ModuleLoader__.load({
                       }, inventory ? '编辑' : '新建')),
                     inventory && inventory.rows.length
                       ? h(React.Fragment, null, inventory.rows.map((item, index) => h(React.Fragment, { key: `${item.item_name}-${index}` },
-                          h('span', { className: 'sj-global-label' }, item.category || '物品'),
-                          h('span', { className: 'sj-global-value' }, `${item.item_name} ×${item.quantity}${item.description ? ` — ${item.description}` : ''}`))))
+                          ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
+                          ...fieldView('物品名称', 'item_name', item.item_name),
+                          ...fieldView('数量', 'quantity', item.quantity),
+                          ...fieldView('描述/效果', 'description', item.description),
+                          ...fieldView('分类', 'category', item.category))))
                       : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。')))
           : null,
         view
@@ -2230,8 +2237,15 @@ window.__ModuleLoader__.load({
                       }, quests ? '编辑' : '新建')),
                     quests && quests.rows.length
                       ? h(React.Fragment, null, quests.rows.map((quest, index) => h(React.Fragment, { key: `${quest.quest_name}-${index}` },
-                          h('span', { className: 'sj-global-label' }, quest.quest_type),
-                          h('span', { className: 'sj-global-value' }, `${quest.quest_name}${quest.issuer ? `（${quest.issuer}）` : ''}${quest.current_progress ? ` · ${quest.current_progress}` : ''}${quest.time_limit ? ` · 时限：${quest.time_limit}` : ''}`))))
+                          ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
+                          ...fieldView('任务名称', 'quest_name', quest.quest_name),
+                          ...fieldView('任务类型', 'quest_type', quest.quest_type),
+                          ...fieldView('发布者', 'issuer', quest.issuer),
+                          ...fieldView('详细描述', 'detail_desc', quest.detail_desc),
+                          ...fieldView('当前进度', 'current_progress', quest.current_progress),
+                          ...fieldView('任务时限', 'time_limit', quest.time_limit),
+                          ...fieldView('奖励', 'reward', quest.reward),
+                          ...fieldView('惩罚', 'penalty', quest.penalty))))
                       : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。')))
           : null,
         view
@@ -2286,8 +2300,16 @@ window.__ModuleLoader__.load({
                         }, characters ? '编辑' : '新建'))),
                     characters && characters.rows.length
                       ? h(React.Fragment, null, characters.rows.map((character, index) => h(React.Fragment, { key: `${character.name}-${index}` },
-                          h('span', { className: 'sj-global-label' }, `${character.name}${character.is_absent === '是' ? ' · 离场' : ''}`),
-                          h('span', { className: 'sj-global-value' }, `${character.brief_intro || '重要角色'}${character.gender_age ? `｜${character.gender_age}` : ''}${character.key_items ? `｜持有：${character.key_items}` : ''}`))))
+                          ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
+                          ...fieldView('姓名', 'name', character.name),
+                          ...fieldView('是否离场', 'is_absent', character.is_absent),
+                          ...fieldView('性别/年龄', 'gender_age', character.gender_age),
+                          ...(character.gender ? fieldView('性别', 'gender', character.gender) : []),
+                          ...(character.age_anchor ? fieldView('年龄锚点', 'age_anchor', formatAgeAnchor(character.age_anchor)) : []),
+                          ...fieldView('一句话介绍', 'brief_intro', character.brief_intro),
+                          ...fieldView('外貌特征', 'appearance', character.appearance),
+                          ...fieldView('持有重要物品', 'key_items', character.key_items),
+                          ...fieldView('过往经历', 'past_experience', character.past_experience))))
                       : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。')))
           : null,
         ),

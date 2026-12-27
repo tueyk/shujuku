@@ -146,7 +146,7 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
     tree = harness.render(() => Panel({ ui, gameId: 'g1' }))
   }
   let text = textOf(tree)
-  for (const expected of ['旧城区·茶馆', '茶馆会面', '全局数据表', '城东·诊所', '主角信息表', '沈砚', '选项表', '主角先去城东诊所', '主角技能表', '野外急救', '背包物品表', '铜钥匙 ×1', '任务与事件表', '核查仓库失窃案', '重要角色表', '林默']) {
+  for (const expected of ['旧城区·茶馆', '茶馆会面', '全局数据表', '城东·诊所', '主角信息表', '沈砚', '选项表', '主角先去城东诊所', '主角技能表', '野外急救', '背包物品表', '铜钥匙', '任务与事件表', '核查仓库失窃案', '重要角色表', '林默']) {
     assert.ok(text.includes(expected), `面板应渲染 ${expected}`)
   }
   assert.ok(!text.includes('读取中…'))
@@ -1608,5 +1608,69 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
       if (other !== id) assert.equal(panelOf(other).props.style.display, 'none', `页签 ${other} 面板应隐藏`)
     }
   }
+  harness.unmount()
+})
+
+test('client.js Panel 数据表：只读视图显示每个字段的键名，含可选字段与空值占位', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const mod = moduleDef.factory(name => {
+    assert.equal(name, 'react')
+    return harness.React
+  })
+  const { Panel } = mod.__test
+  const view = fullView()
+  view.globalState = { ...view.globalState, time_mode: 'managed', baseline_time: '0407-10-20 08:00' }
+  view.protagonist = { ...view.protagonist, gender: '男', age_anchor: { kind: 'birth', time: '0380-10-20 09:00' } }
+  view.importantCharacters.rows[0] = {
+    ...view.importantCharacters.rows[0], gender: '男', is_absent: '否',
+    age_anchor: { kind: 'age', time: '0407-10-20 09:00', value: 32, unit: '岁', approximate: false },
+  }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const panel = elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'tables')
+  assert.ok(panel, '应存在数据表页签面板')
+  const text = textOf(panel)
+  const expectedKeys = [
+    'baseline_time', 'time_mode', 'current_location', 'cur_time', 'prev_scene_time', 'elapsed_time',
+    'char_name', 'gender_age', 'gender', 'age_anchor', 'appearance', 'occupation', 'past_experience', 'personality',
+    'option_1', 'option_2', 'option_3', 'option_4',
+    'skill_name', 'skill_type', 'skill_level', 'effect_desc',
+    'item_name', 'quantity', 'description', 'category',
+    'quest_name', 'quest_type', 'issuer', 'detail_desc', 'current_progress', 'time_limit', 'reward', 'penalty',
+    'name', 'is_absent', 'brief_intro', 'key_items',
+  ]
+  const keyCodes = elementsOf(panel).filter(el => el.type === 'code' && el.props?.className === 'sj-key').map(textOf)
+  for (const key of expectedKeys) {
+    assert.ok(keyCodes.includes(key), `数据表只读视图应显示字段键名 ${key}`)
+    assert.ok(text.includes(key), `数据表文本应包含键名 ${key}`)
+  }
+  // 中文标签、字段值与可选字段内容照常显示
+  assert.ok(text.includes('当前地点'))
+  assert.ok(text.includes('城东·诊所'))
+  assert.ok(text.includes('出生时刻 0380-10-20 09:00'))
+  assert.ok(text.includes('32岁（对应 0407-10-20 09:00）'))
+  assert.ok(text.includes('铜钥匙'))
+  assert.ok(text.includes('野外急救'))
+  assert.ok(text.includes('核查仓库失窃案'))
+  assert.ok(text.includes('林默'))
+  // 空字段显示占位符（如任务的奖励/惩罚为空）
+  assert.ok(text.includes('—'))
   harness.unmount()
 })
