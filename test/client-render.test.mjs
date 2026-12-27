@@ -1747,10 +1747,23 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
     assert.ok(!textOf(panel()).includes(english), `模板编辑不应显示英文标识 ${english}`)
   }
   const columnInputs = () => elementsOf(panel()).filter(el => typeof el.props?.['aria-label'] === 'string' && /^字段 \d+ 名称$/.test(el.props['aria-label']))
-  // 默认选中第一张表（系统表）：只读表名、没有列编辑
-  assert.ok(textOf(panel()).includes('系统表的字段固定'))
-  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '人物志 表名'), undefined)
-  assert.equal(columnInputs().length, 0)
+  // 默认选中第一张表（系统表）：与自定义表一样可以改表名、改列名、增删列（参照上游）
+  assert.ok(!textOf(panel()).includes('系统表的字段固定'))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '纪要 表名').props.value, '纪要')
+  assert.deepEqual(columnInputs().map(el => el.props.value), ['时间跨度', '地点', '纪要正文', '概览', '编码索引'])
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '纪要 表名').props.onChange({ target: { value: '剧情纪要' } })
+  tree = harness.render(render)
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '字段 1 名称').props.onChange({ target: { value: '时段' } })
+  tree = harness.render(render)
+  buttonByLabel(panel(), '新增列').props.onClick()
+  tree = harness.render(render)
+  assert.equal(columnInputs().length, 6)
+  assert.equal(columnInputs()[5].props.value, '新字段 6')
+  columnInputs()[5].props.onChange({ target: { value: '备注' } })
+  tree = harness.render(render)
+  // 顶栏与列表用新表名显示；仍不出现英文键名
+  assert.ok(textOf(panel()).includes('剧情纪要'))
+  assert.ok(!textOf(panel()).includes('field_6'))
   // 点击表格列表切到自定义表
   navButtons().find(el => el.props['data-template-sheet'] === 'relations').props.onClick()
   tree = harness.render(render)
@@ -1817,6 +1830,11 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   assert.deepEqual(saved.args.template.sheets[0].update, { auto: false, frequency: 3, skipFloors: 2 })
   assert.deepEqual(saved.args.template.sheets[0].initialRows, [{ __rowId: 'r_init', name: '默认人物', note: '预置' }])
   assert.equal(saved.args.template.sheets.length, 3)
+  const savedChronicle = saved.args.template.sheets.find(sheet => sheet.key === 'chronicle')
+  assert.equal(savedChronicle.name, '剧情纪要')
+  assert.deepEqual(savedChronicle.columns.map(column => [column.key, column.name]), [
+    ['time_span', '时段'], ['location', '地点'], ['chronicle_text', '纪要正文'], ['summary', '概览'], ['code_index', '编码索引'], ['field_6', '备注'],
+  ])
   assert.ok(textOf(tree).includes('已把当前模板保存为本局覆盖'))
   assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
 
@@ -1842,5 +1860,120 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   tree = harness.render(render)
   assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
   assert.ok(!textOf(panel()).includes('有未保存的修改'))
+  harness.unmount()
+})
+
+test('client.js Panel 数据表：系统表按模板列显示与编辑（改表名、字段名、新增列、删除列）', async () => {
+  let moduleDef = null
+  const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
+  new Function('window', readFileSync(new URL('../client.js', import.meta.url), 'utf8'))(fakeWindow)
+  const harness = createHarness()
+  const mod = moduleDef.factory(name => {
+    assert.equal(name, 'react')
+    return harness.React
+  })
+  const { Panel } = mod.__test
+  const view = fullView()
+  view.template = {
+    version: 1,
+    sheets: [
+      {
+        key: 'globalState', builtin: true, name: '世界状态',
+        columns: [{ key: 'weather', name: '天气' }, { key: 'current_location', name: '所在地' }],
+        update: { auto: true, frequency: 1, skipFloors: 0 },
+      },
+      {
+        key: 'protagonistSkills', builtin: true, name: '功法',
+        columns: [{ key: 'grade', name: '品阶' }, { key: 'skill_name', name: '名称' }],
+        update: { auto: true, frequency: 1, skipFloors: 0 },
+      },
+    ],
+  }
+  view.globalState = { ...view.globalState, weather: '雨' }
+  view.protagonistSkills = { ...view.protagonistSkills, rows: [{ ...view.protagonistSkills.rows[0], grade: '黄阶' }] }
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args ? structuredClone(args) : args })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/update-global' || route === 'shujuku/update-skills') return { ok: true }
+      if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: view.template }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const tablesPanel = () => {
+    const node = elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'tables')
+    assert.ok(node)
+    return node
+  }
+  const cards = () => elementsOf(tablesPanel()).filter(el => el.props?.className === 'sj-global')
+  const text = textOf(tablesPanel())
+  // 表名、列名、扩展列值按模板显示；被删除的列不显示
+  assert.ok(text.includes('世界状态表'))
+  assert.ok(text.includes('天气') && text.includes('雨'))
+  assert.ok(text.includes('所在地') && text.includes('城东·诊所'))
+  assert.ok(text.includes('功法表'))
+  assert.ok(text.includes('品阶') && text.includes('黄阶'))
+  assert.ok(text.includes('名称') && text.includes('野外急救'))
+  assert.ok(!text.includes('上轮场景时间'))
+  assert.ok(!text.includes('技能类型'))
+  assert.ok(!text.includes('效果描述'))
+  assert.ok(!text.includes('天气weather'))
+
+  // 编辑全局数据表：只生成模板列对应的输入项，保存时提交扩展列
+  let card = cards().find(node => textOf(node).includes('世界状态表'))
+  buttonByLabel(card, '编辑').props.onClick()
+  tree = harness.render(render)
+  card = cards().find(node => textOf(node).includes('编辑全局数据表') || textOf(node).includes('世界状态表'))
+  assert.ok(textOf(card).includes('天气'))
+  assert.ok(textOf(card).includes('所在地'))
+  assert.ok(!textOf(card).includes('当前时间'))
+  const weatherInput = elementsOf(card).find(el => el.type === 'input' && el.props.value === '雨')
+  assert.ok(weatherInput, '应能编辑新增的天气字段')
+  weatherInput.props.onChange({ target: { value: '晴' } })
+  tree = harness.render(render)
+  card = cards().find(node => textOf(node).includes('编辑全局数据表'))
+  await buttonByLabel(card, '保存').props.onClick()
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const globalCall = calls.filter(call => call.route === 'shujuku/update-global').pop()
+  assert.ok(globalCall, '应调用保存全局数据')
+  assert.equal(globalCall.args.patch.weather, '晴')
+  assert.equal(globalCall.args.patch.current_location, '城东·诊所')
+  assert.equal(globalCall.args.patch.cur_time, undefined)
+  assert.equal(globalCall.args.patch.elapsed_time, undefined)
+
+  // 编辑主角技能表：只出现模板列，保存保留扩展列与隐藏的内部字段
+  card = cards().find(node => textOf(node).includes('功法表'))
+  buttonByLabel(card, '编辑').props.onClick()
+  tree = harness.render(render)
+  card = cards().find(node => textOf(node).includes('编辑主角技能表'))
+  const inputs = elementsOf(card).filter(el => el.type === 'input')
+  assert.deepEqual(inputs.map(input => input.props.placeholder), ['品阶', '名称（必填）'])
+  inputs[0].props.onChange({ target: { value: '玄阶' } })
+  tree = harness.render(render)
+  card = cards().find(node => textOf(node).includes('编辑主角技能表'))
+  await buttonByLabel(card, '保存').props.onClick()
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const skillsCall = calls.filter(call => call.route === 'shujuku/update-skills').pop()
+  assert.ok(skillsCall, '应调用保存主角技能')
+  assert.equal(skillsCall.args.rows[0].grade, '玄阶')
+  assert.equal(skillsCall.args.rows[0].skill_name, '野外急救')
+  assert.equal(skillsCall.args.rows[0].skill_level, '熟练')
   harness.unmount()
 })

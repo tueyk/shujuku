@@ -16,6 +16,21 @@ window.__ModuleLoader__.load({
       { id: 'locks', label: '表格锁定' },
       { id: 'settings', label: '偏好设置' },
     ]
+    const DEFAULT_TEMPLATE_COLUMNS = {
+      chronicle: [['time_span', '时间跨度'], ['location', '地点'], ['chronicle_text', '纪要正文'], ['summary', '概览'], ['code_index', '编码索引']],
+      globalState: [['time_mode', '时间模式'], ['baseline_time', '计时基线'], ['current_location', '当前地点'], ['cur_time', '当前时间'], ['prev_scene_time', '上轮场景时间'], ['elapsed_time', '经过的时间']],
+      protagonist: [['char_name', '人物名称'], ['gender_age', '性别/年龄'], ['gender', '性别'], ['age_anchor', '年龄锚点'], ['appearance', '外貌特征'], ['occupation', '职业/身份'], ['past_experience', '过往经历'], ['personality', '性格特点']],
+      options: [['option_1', '选项一'], ['option_2', '选项二'], ['option_3', '选项三'], ['option_4', '选项四']],
+      protagonistSkills: [['skill_name', '技能名称'], ['skill_type', '技能类型'], ['skill_level', '技能等级/阶段'], ['effect_desc', '效果描述']],
+      inventory: [['item_name', '物品名称'], ['quantity', '数量'], ['description', '描述/效果'], ['category', '分类']],
+      quests: [['quest_name', '任务名称'], ['quest_type', '任务类型'], ['issuer', '发布者'], ['detail_desc', '详细描述'], ['current_progress', '当前进度'], ['time_limit', '任务时限'], ['reward', '奖励'], ['penalty', '惩罚']],
+      importantCharacters: [['name', '姓名'], ['is_absent', '是否离场'], ['gender_age', '性别/年龄'], ['gender', '性别'], ['age_anchor', '年龄锚点'], ['brief_intro', '一句话介绍'], ['appearance', '外貌特征'], ['key_items', '持有重要物品'], ['past_experience', '过往经历']],
+    }
+    const DEFAULT_SHEET_BY_KEY = {
+      chronicle: '纪要', globalState: '全局数据', protagonist: '主角', options: '选项',
+      protagonistSkills: '主角技能', inventory: '背包物品', quests: '任务与事件', importantCharacters: '重要角色',
+    }
+    const defaultTemplateColumns = sheetKey => (DEFAULT_TEMPLATE_COLUMNS[sheetKey] || []).map(([key, name]) => ({ key, name }))
     // 模板表单的可编辑副本：补齐每表更新配置的默认值，保留自定义表列、初始行与稳定标识。
     const cloneTemplateForm = template => ({
       ...(template || {}),
@@ -27,10 +42,14 @@ window.__ModuleLoader__.load({
           frequency: sheet?.update?.frequency ?? 1,
           skipFloors: sheet?.update?.skipFloors ?? 0,
         },
-        ...(sheet?.builtin === false ? {
-          columns: (Array.isArray(sheet.columns) ? sheet.columns : []).map(column => ({ ...column })),
-          initialRows: (Array.isArray(sheet.initialRows) ? sheet.initialRows : []).map(row => ({ ...row })),
-        } : {}),
+        ...(sheet?.builtin === false
+          ? {
+              columns: (Array.isArray(sheet.columns) ? sheet.columns : []).map(column => ({ ...column })),
+              initialRows: (Array.isArray(sheet.initialRows) ? sheet.initialRows : []).map(row => ({ ...row })),
+            }
+          : {
+              columns: (Array.isArray(sheet?.columns) && sheet.columns.length ? sheet.columns : defaultTemplateColumns(sheet?.key)).map(column => ({ ...column })),
+            }),
       })),
     })
 
@@ -624,6 +643,7 @@ window.__ModuleLoader__.load({
         setEditing('__global__')
         setGlobalDraft(globalState
           ? {
+              ...globalState,
               current_location: globalState.current_location,
               cur_time: globalState.cur_time,
               prev_scene_time: globalState.prev_scene_time || '',
@@ -641,6 +661,7 @@ window.__ModuleLoader__.load({
         setEditing('__protagonist__')
         setProtagonistDraft(protagonist
           ? {
+              ...protagonist,
               char_name: protagonist.char_name,
               gender_age: protagonist.gender_age,
               appearance: protagonist.appearance,
@@ -661,7 +682,7 @@ window.__ModuleLoader__.load({
         setDeletingCode(null)
         setEditing('__options__')
         setOptionsDraft(options
-          ? { option_1: options.option_1, option_2: options.option_2, option_3: options.option_3, option_4: options.option_4 }
+          ? { ...options }
           : { option_1: '', option_2: '', option_3: '', option_4: '' })
         setError('')
         setNotice('')
@@ -899,9 +920,14 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           if (editingGlobal) {
-            const patch = globalManaged
-              ? { current_location: globalDraft.current_location ?? '', elapsed_time: globalDraft.elapsed_time ?? '' }
-              : { ...globalDraft }
+            const patch = {}
+            for (const column of templateColumnsFor('globalState')) {
+              const key = column.key
+              if (globalManaged && ['time_mode', 'baseline_time', 'cur_time', 'prev_scene_time'].includes(key)) continue
+              if (['current_location', 'cur_time', 'prev_scene_time', 'elapsed_time'].includes(key) || (!DEFAULT_TEMPLATE_COLUMNS.globalState.some(([known]) => known === key))) {
+                patch[key] = globalDraft[key] ?? ''
+              }
+            }
             await call(ui, 'update-global', { gameId, patch })
           } else if (editingProtagonist) {
             await call(ui, 'update-protagonist', { gameId, patch: { ...protagonistDraft } })
@@ -910,51 +936,22 @@ window.__ModuleLoader__.load({
           } else if (editingSkills) {
             await call(ui, 'update-skills', {
               gameId,
-              rows: skillsDraft.map(row => ({
-                skill_name: row.skill_name ?? '',
-                skill_type: row.skill_type ?? '主动',
-                skill_level: row.skill_level ?? '',
-                effect_desc: row.effect_desc ?? '',
-              })),
+              rows: skillsDraft.map(row => ({ ...row })),
             })
           } else if (editingInventory) {
             await call(ui, 'update-inventory', {
               gameId,
-              rows: inventoryDraft.map(row => ({
-                item_name: row.item_name ?? '',
-                quantity: row.quantity ?? '',
-                description: row.description ?? '',
-                category: row.category ?? '',
-              })),
+              rows: inventoryDraft.map(row => ({ ...row })),
             })
           } else if (editingQuests) {
             await call(ui, 'update-quests', {
               gameId,
-              rows: questsDraft.map(row => ({
-                quest_name: row.quest_name ?? '',
-                quest_type: row.quest_type ?? '主线任务',
-                issuer: row.issuer ?? '',
-                detail_desc: row.detail_desc ?? '',
-                current_progress: row.current_progress ?? '',
-                time_limit: row.time_limit ?? '',
-                reward: row.reward ?? '',
-                penalty: row.penalty ?? '',
-              })),
+              rows: questsDraft.map(row => ({ ...row })),
             })
           } else if (editingCharacters) {
             await call(ui, 'update-characters', {
               gameId,
-              rows: charactersDraft.map(row => ({
-                name: row.name ?? '',
-                is_absent: row.is_absent ?? '否',
-                gender_age: row.gender_age ?? '',
-                brief_intro: row.brief_intro ?? '',
-                appearance: row.appearance ?? '',
-                key_items: row.key_items ?? '',
-                past_experience: row.past_experience ?? '',
-                ...(row.gender !== undefined ? { gender: row.gender } : {}),
-                ...(row.age_anchor !== undefined ? { age_anchor: row.age_anchor } : {}),
-              })),
+              rows: charactersDraft.map(row => ({ ...row })),
             })
           } else {
             await call(ui, 'update', { gameId, codeIndex: editing, patch: makeDraft(draft) })
@@ -1763,6 +1760,23 @@ window.__ModuleLoader__.load({
         const floor = floorOf(snapshot.turn)
         return floor > 0 ? `${base}（第 ${floor} 楼更新）` : base
       }
+      const sheetByKey = key => templateSheets.find(sheet => sheet && sheet.key === key)
+      const templateColumnsFor = key => {
+        const sheet = sheetByKey(key)
+        return sheet && Array.isArray(sheet.columns) && sheet.columns.length ? sheet.columns : defaultTemplateColumns(key)
+      }
+      const displayTitleFor = (key, fallback) => {
+        const sheet = sheetByKey(key)
+        if (!sheet || !sheet.name || sheet.name === DEFAULT_SHEET_BY_KEY[key]) return fallback
+        return sheet.name.endsWith('表') ? sheet.name : `${sheet.name}表`
+      }
+      const displayCell = (key, value) => {
+        if (key === 'age_anchor') return formatAgeAnchor(value)
+        if (key === 'time_mode') return value === 'managed' ? '代码计时' : value
+        if (Array.isArray(value)) return value.join('、')
+        if (value && typeof value === 'object') return JSON.stringify(value)
+        return value
+      }
 
       // 数据表只读视图：逐字段列出中文名，不显示英文标识；空值显示为「—」。
       const fieldView = (label, key, value) => [
@@ -1974,33 +1988,29 @@ window.__ModuleLoader__.load({
                           h('div', { className: 'sj-viz-panel-title' }, '基本信息与列定义'),
                           h('label', { className: 'sj-field' },
                             h('span', { className: 'sj-label' }, '表格名称'),
-                            selectedTemplateSheet.builtin === false
-                              ? h('input', {
-                                  className: 'sj-input', value: selectedTemplateSheet.name ?? '', disabled: templateBusy,
-                                  placeholder: '表名', 'aria-label': `${selectedTemplateSheet.name || '自定义表'} 表名`,
-                                  onChange: event => onTemplateSheetName(selectedTemplateIndex, event.target.value),
-                                })
-                              : h('div', { className: 'sj-viz-readonly' }, selectedTemplateSheet.name || '')),
-                          selectedTemplateSheet.builtin === false
-                            ? h('div', { className: 'sj-viz-columns' },
-                                (Array.isArray(selectedTemplateSheet.columns) ? selectedTemplateSheet.columns : []).map((column, colIndex, cols) => h('div', { className: 'sj-viz-column', key: column.key },
-                                  h('span', { className: 'sj-viz-column-no' }, `#${colIndex + 1}`),
-                                  h('input', {
-                                    className: 'sj-input', value: column.name ?? '', placeholder: '字段名', disabled: templateBusy,
-                                    'aria-label': `字段 ${colIndex + 1} 名称`,
-                                    onChange: event => onTemplateColumnName(selectedTemplateIndex, colIndex, event.target.value),
-                                  }),
-                                  h('button', {
-                                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || cols.length <= 1,
-                                    'aria-label': `删除字段 ${column.name || colIndex + 1}`,
-                                    onClick: () => onTemplateRemoveColumn(selectedTemplateIndex, colIndex),
-                                  }, '删除'))),
-                                h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
-                                  h('button', {
-                                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
-                                    onClick: () => onTemplateAddColumn(selectedTemplateIndex),
-                                  }, '新增列')))
-                            : h('div', { className: 'sj-inject-hint' }, '系统表的字段固定，名称与顺序不可改；可调整下方更新参数。'),
+                            h('input', {
+                              className: 'sj-input', value: selectedTemplateSheet.name ?? '', disabled: templateBusy,
+                              placeholder: '表名', 'aria-label': `${selectedTemplateSheet.name || '表'} 表名`,
+                              onChange: event => onTemplateSheetName(selectedTemplateIndex, event.target.value),
+                            })),
+                          h('div', { className: 'sj-viz-columns' },
+                            (Array.isArray(selectedTemplateSheet.columns) ? selectedTemplateSheet.columns : []).map((column, colIndex, cols) => h('div', { className: 'sj-viz-column', key: column.key },
+                              h('span', { className: 'sj-viz-column-no' }, `#${colIndex + 1}`),
+                              h('input', {
+                                className: 'sj-input', value: column.name ?? '', placeholder: '字段名', disabled: templateBusy,
+                                'aria-label': `字段 ${colIndex + 1} 名称`,
+                                onChange: event => onTemplateColumnName(selectedTemplateIndex, colIndex, event.target.value),
+                              }),
+                              h('button', {
+                                type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy || cols.length <= 1,
+                                'aria-label': `删除字段 ${column.name || colIndex + 1}`,
+                                onClick: () => onTemplateRemoveColumn(selectedTemplateIndex, colIndex),
+                              }, '删除'))),
+                            h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
+                              h('button', {
+                                type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: templateBusy,
+                                onClick: () => onTemplateAddColumn(selectedTemplateIndex),
+                              }, '新增列'))),
                           h('div', { className: 'sj-viz-panel-title' }, '自动化更新参数'),
                           h('div', { className: 'sj-tpl-update' },
                             h('label', { className: 'sj-check' },
@@ -2159,7 +2169,7 @@ window.__ModuleLoader__.load({
               }))
           : null,
         template && customSheets.length === 0
-          ? h('div', { className: 'sj-box' }, '当前模板没有自定义表。可在「模板」页签的模板 JSON 的 sheets 中加入自定义表并保存。')
+          ? h('div', { className: 'sj-box' }, '当前模板没有自定义表。可在「模板」页签点「新增表格」并保存。')
           : null,
         ),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'notes', role: 'tabpanel', style: { display: activeTab === 'notes' ? 'flex' : 'none' } },
@@ -2179,16 +2189,21 @@ window.__ModuleLoader__.load({
               editing === '__global__' && globalDraft
                 ? h(React.Fragment, null,
                     h('div', { className: 'sj-global-title' }, '编辑全局数据表'),
-                    renderGlobalField('current_location', '当前地点', '只写本级场景名'),
-                    renderGlobalField('cur_time', globalManaged ? '当前时间（代码计算，只读）' : '当前时间', 'YYYY-MM-DD HH:MM', globalManaged),
-                    renderGlobalField('prev_scene_time', globalManaged ? '上轮场景时间（代码计算，只读）' : '上轮场景时间', '可留空；YYYY-MM-DD HH:MM', globalManaged),
-                    renderGlobalField('elapsed_time', globalManaged ? '本轮经过的时间' : '经过的时间', '如 3小时20分、0分'),
+                    templateColumnsFor('globalState').map(column => {
+                      const key = column.key
+                      if (key === 'time_mode' || key === 'baseline_time') return null
+                      if (key === 'current_location') return renderGlobalField(key, column.name, '只写本级场景名')
+                      if (key === 'cur_time') return renderGlobalField(key, globalManaged ? `${column.name}（代码计算，只读）` : column.name, 'YYYY-MM-DD HH:MM', globalManaged)
+                      if (key === 'prev_scene_time') return renderGlobalField(key, globalManaged ? `${column.name}（代码计算，只读）` : column.name, '可留空；YYYY-MM-DD HH:MM', globalManaged)
+                      if (key === 'elapsed_time') return renderGlobalField(key, globalManaged ? `本轮${column.name}` : column.name, '如 3小时20分、0分')
+                      return renderGlobalField(key, column.name, column.name)
+                    }),
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('全局数据表', globalState)),
+                      h('span', null, tableTitle(displayTitleFor('globalState', '全局数据表'), globalState)),
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
                         h('button', {
                           type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
@@ -2204,12 +2219,7 @@ window.__ModuleLoader__.load({
                           : null)),
                     globalState
                       ? h(React.Fragment, null,
-                          ...(globalManaged ? fieldView('计时基线', 'baseline_time', globalState.baseline_time) : []),
-                          ...(globalState.time_mode ? fieldView('时间模式', 'time_mode', globalState.time_mode) : []),
-                          ...fieldView('当前地点', 'current_location', globalState.current_location),
-                          ...fieldView('当前时间', 'cur_time', globalState.cur_time),
-                          ...fieldView('上轮场景时间', 'prev_scene_time', globalState.prev_scene_time),
-                          ...fieldView('经过的时间', 'elapsed_time', globalState.elapsed_time),
+                          ...templateColumnsFor('globalState').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, globalState[column.key]))),
                           calibratingTime
                             ? h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1', alignItems: 'center' } },
                                 h('select', {
@@ -2260,25 +2270,32 @@ window.__ModuleLoader__.load({
               editing === '__protagonist__' && protagonistDraft
                 ? h(React.Fragment, null,
                     h('div', { className: 'sj-global-title' }, '编辑主角信息表'),
-                    renderProtagonistField('char_name', '人物名称', '必填'),
-                    renderProtagonistField('gender_age', '性别/年龄', '可留空；也可用下方年龄锚点自动计算'),
-                    renderAnchorEditor({
-                      anchor: protagonistDraft.age_anchor,
-                      gender: protagonistDraft.gender,
-                      onChangeKind: setProtagonistAnchorKind,
-                      onChangeGender: value => setProtagonistDraft(prev => ({ ...prev, gender: value })),
-                      onChange: updateProtagonistAnchor,
+                    templateColumnsFor('protagonist').map(column => {
+                      const key = column.key
+                      const placeholders = {
+                        char_name: '必填', gender_age: '可留空；也可用下方年龄锚点自动计算',
+                        appearance: '客观简明，可留空', occupation: '可留空',
+                        past_experience: '不超过 300 字，可留空', personality: '可留空', gender: '性别，可留空',
+                      }
+                      if (key === 'age_anchor') {
+                        return h(React.Fragment, { key },
+                          renderAnchorEditor({
+                            anchor: protagonistDraft.age_anchor,
+                            gender: protagonistDraft.gender,
+                            onChangeKind: setProtagonistAnchorKind,
+                            onChangeGender: value => setProtagonistDraft(prev => ({ ...prev, gender: value })),
+                            onChange: updateProtagonistAnchor,
+                          }))
+                      }
+                      if (key === 'gender' && templateColumnsFor('protagonist').some(item => item.key === 'age_anchor')) return null
+                      return renderProtagonistField(key, column.name, placeholders[key] || column.name)
                     }),
-                    renderProtagonistField('appearance', '外貌特征', '客观简明，可留空'),
-                    renderProtagonistField('occupation', '职业/身份', '可留空'),
-                    renderProtagonistField('past_experience', '过往经历', '不超过 300 字，可留空'),
-                    renderProtagonistField('personality', '性格特点', '可留空'),
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('主角信息表', protagonist)),
+                      h('span', null, tableTitle(displayTitleFor('protagonist', '主角信息表'), protagonist)),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -2286,14 +2303,7 @@ window.__ModuleLoader__.load({
                       }, protagonist ? '编辑' : '新建')),
                     protagonist
                       ? h(React.Fragment, null,
-                          ...fieldView('人物名称', 'char_name', protagonist.char_name),
-                          ...fieldView('性别/年龄', 'gender_age', protagonist.gender_age),
-                          ...(protagonist.gender ? fieldView('性别', 'gender', protagonist.gender) : []),
-                          ...(protagonist.age_anchor ? fieldView('年龄锚点', 'age_anchor', formatAgeAnchor(protagonist.age_anchor)) : []),
-                          ...fieldView('外貌特征', 'appearance', protagonist.appearance),
-                          ...fieldView('职业/身份', 'occupation', protagonist.occupation),
-                          ...fieldView('过往经历', 'past_experience', protagonist.past_experience),
-                          ...fieldView('性格特点', 'personality', protagonist.personality))
+                          ...templateColumnsFor('protagonist').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, protagonist[column.key]))))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成主角信息，可点「新建」手工填写。')))
           : null,
         view
@@ -2301,16 +2311,13 @@ window.__ModuleLoader__.load({
               editing === '__options__' && optionsDraft
                 ? h(React.Fragment, null,
                     h('div', { className: 'sj-global-title' }, '编辑选项表'),
-                    renderOptionsField('option_1', '选项一'),
-                    renderOptionsField('option_2', '选项二'),
-                    renderOptionsField('option_3', '选项三'),
-                    renderOptionsField('option_4', '选项四'),
+                    templateColumnsFor('options').map(column => renderOptionsField(column.key, column.name)),
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('选项表', options)),
+                      h('span', null, tableTitle(displayTitleFor('options', '选项表'), options)),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -2318,10 +2325,7 @@ window.__ModuleLoader__.load({
                       }, options ? '编辑' : '新建')),
                     options
                       ? h(React.Fragment, null,
-                          ...fieldView('选项一', 'option_1', options.option_1),
-                          ...fieldView('选项二', 'option_2', options.option_2),
-                          ...fieldView('选项三', 'option_3', options.option_3),
-                          ...fieldView('选项四', 'option_4', options.option_4))
+                          ...templateColumnsFor('options').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, options[column.key]))))
                       : h('div', { className: 'sj-global-empty' }, '尚未生成下一轮选项，可点「新建」手工填写，或整理后显示。')))
           : null,
         view
@@ -2331,21 +2335,18 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-global-title' }, '编辑主角技能表'),
                     skillsDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无技能，点「添加技能」新增。') : null,
                     skillsDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
-                      h('input', {
-                        className: 'sj-input', placeholder: '技能名称（必填）', value: row.skill_name ?? '', disabled: saving,
-                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, skill_name: event.target.value } : item)),
-                      }),
-                      h('select', {
-                        className: 'sj-input', value: row.skill_type ?? '主动', disabled: saving,
-                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, skill_type: event.target.value } : item)),
-                      }, h('option', { value: '主动' }, '主动'), h('option', { value: '被动' }, '被动')),
-                      h('input', {
-                        className: 'sj-input', placeholder: '等级/阶段', value: row.skill_level ?? '', disabled: saving,
-                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, skill_level: event.target.value } : item)),
-                      }),
-                      h('input', {
-                        className: 'sj-input', placeholder: '效果描述', value: row.effect_desc ?? '', disabled: saving,
-                        onChange: event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, effect_desc: event.target.value } : item)),
+                      templateColumnsFor('protagonistSkills').map(column => {
+                        const key = column.key
+                        const onChange = event => setSkillsDraft(prev => prev.map((item, i) => i === index ? { ...item, [key]: event.target.value } : item))
+                        if (key === 'skill_type') {
+                          return h('select', { key, className: 'sj-input', value: row[key] ?? '主动', disabled: saving, onChange },
+                            h('option', { value: '主动' }, '主动'), h('option', { value: '被动' }, '被动'))
+                        }
+                        return h('input', {
+                          key, className: 'sj-input',
+                          placeholder: key === 'skill_name' ? `${column.name}（必填）` : column.name,
+                          value: row[key] ?? '', disabled: saving, onChange,
+                        })
                       }),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
@@ -2354,13 +2355,13 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
-                        onClick: () => setSkillsDraft(prev => [...prev, { skill_name: '', skill_type: '主动', skill_level: '', effect_desc: '' }]),
+                        onClick: () => setSkillsDraft(prev => [...prev, Object.fromEntries(templateColumnsFor('protagonistSkills').map(column => [column.key, column.key === 'skill_type' ? '主动' : '']))]),
                       }, '添加技能'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('主角技能表', skills)),
+                      h('span', null, tableTitle(displayTitleFor('protagonistSkills', '主角技能表'), skills)),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -2369,10 +2370,7 @@ window.__ModuleLoader__.load({
                     skills && skills.rows.length
                       ? h(React.Fragment, null, skills.rows.map((skill, index) => h(React.Fragment, { key: `${skill.skill_name}-${index}` },
                           ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
-                          ...fieldView('技能名称', 'skill_name', skill.skill_name),
-                          ...fieldView('技能类型', 'skill_type', skill.skill_type),
-                          ...fieldView('技能等级/阶段', 'skill_level', skill.skill_level),
-                          ...fieldView('效果描述', 'effect_desc', skill.effect_desc))))
+                          ...templateColumnsFor('protagonistSkills').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, skill[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, skills ? '当前没有主角技能。' : '尚未生成主角技能，整理后显示。')))
           : null,
         view
@@ -2382,21 +2380,14 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-global-title' }, '编辑背包物品表'),
                     inventoryDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无物品，点「添加物品」新增。') : null,
                     inventoryDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
-                      h('input', {
-                        className: 'sj-input', placeholder: '物品名称（必填）', value: row.item_name ?? '', disabled: saving,
-                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, item_name: event.target.value } : item)),
-                      }),
-                      h('input', {
-                        className: 'sj-input', placeholder: '数量（正整数）', value: row.quantity ?? '', disabled: saving,
-                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, quantity: event.target.value } : item)),
-                      }),
-                      h('input', {
-                        className: 'sj-input', placeholder: '描述/效果', value: row.description ?? '', disabled: saving,
-                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, description: event.target.value } : item)),
-                      }),
-                      h('input', {
-                        className: 'sj-input', placeholder: '类别', value: row.category ?? '', disabled: saving,
-                        onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, category: event.target.value } : item)),
+                      templateColumnsFor('inventory').map(column => {
+                        const key = column.key
+                        const placeholders = { item_name: '物品名称（必填）', quantity: '数量（正整数）', description: '描述/效果', category: '类别' }
+                        return h('input', {
+                          key, className: 'sj-input', placeholder: placeholders[key] || column.name,
+                          value: row[key] ?? '', disabled: saving,
+                          onChange: event => setInventoryDraft(prev => prev.map((item, i) => i === index ? { ...item, [key]: event.target.value } : item)),
+                        })
                       }),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
@@ -2405,13 +2396,13 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
-                        onClick: () => setInventoryDraft(prev => [...prev, { item_name: '', quantity: '1', description: '', category: '' }]),
+                        onClick: () => setInventoryDraft(prev => [...prev, Object.fromEntries(templateColumnsFor('inventory').map(column => [column.key, column.key === 'quantity' ? '1' : '']))]),
                       }, '添加物品'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('背包物品表', inventory)),
+                      h('span', null, tableTitle(displayTitleFor('inventory', '背包物品表'), inventory)),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -2420,10 +2411,7 @@ window.__ModuleLoader__.load({
                     inventory && inventory.rows.length
                       ? h(React.Fragment, null, inventory.rows.map((item, index) => h(React.Fragment, { key: `${item.item_name}-${index}` },
                           ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
-                          ...fieldView('物品名称', 'item_name', item.item_name),
-                          ...fieldView('数量', 'quantity', item.quantity),
-                          ...fieldView('描述/效果', 'description', item.description),
-                          ...fieldView('分类', 'category', item.category))))
+                          ...templateColumnsFor('inventory').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, item[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, inventory ? '当前背包没有记录物品。' : '尚未生成背包物品，整理后显示。')))
           : null,
         view
@@ -2433,26 +2421,32 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-global-title' }, '编辑任务与事件表'),
                     questsDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无任务，点「添加任务」新增。') : null,
                     questsDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
-                      h('input', { className: 'sj-input', placeholder: '任务名称（必填）', value: row.quest_name ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'quest_name', event.target.value) }),
-                      h('select', { className: 'sj-input', value: row.quest_type ?? '主线任务', disabled: saving, onChange: event => updateQuestDraft(index, 'quest_type', event.target.value) },
-                        h('option', { value: '主线任务' }, '主线任务'), h('option', { value: '支线任务' }, '支线任务')),
-                      h('input', { className: 'sj-input', placeholder: '发布者', value: row.issuer ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'issuer', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '详细描述（目标与要求）', value: row.detail_desc ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'detail_desc', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '当前进度', value: row.current_progress ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'current_progress', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '任务时限', value: row.time_limit ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'time_limit', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '奖励', value: row.reward ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'reward', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '惩罚', value: row.penalty ?? '', disabled: saving, onChange: event => updateQuestDraft(index, 'penalty', event.target.value) }),
+                      templateColumnsFor('quests').map(column => {
+                        const key = column.key
+                        if (key === 'quest_type') {
+                          return h('select', { key, className: 'sj-input', value: row[key] ?? '主线任务', disabled: saving, onChange: event => updateQuestDraft(index, key, event.target.value) },
+                            h('option', { value: '主线任务' }, '主线任务'), h('option', { value: '支线任务' }, '支线任务'))
+                        }
+                        const placeholders = {
+                          quest_name: '任务名称（必填）', issuer: '发布者', detail_desc: '详细描述（目标与要求）',
+                          current_progress: '当前进度', time_limit: '任务时限', reward: '奖励', penalty: '惩罚',
+                        }
+                        return h('input', {
+                          key, className: 'sj-input', placeholder: placeholders[key] || column.name,
+                          value: row[key] ?? '', disabled: saving, onChange: event => updateQuestDraft(index, key, event.target.value),
+                        })
+                      }),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: () => setQuestsDraft(prev => prev.filter((_, i) => i !== index)) }, '移除'))),
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
-                        onClick: () => setQuestsDraft(prev => [...prev, { quest_name: '', quest_type: '主线任务', issuer: '', detail_desc: '', current_progress: '', time_limit: '', reward: '', penalty: '' }]),
+                        onClick: () => setQuestsDraft(prev => [...prev, Object.fromEntries(templateColumnsFor('quests').map(column => [column.key, column.key === 'quest_type' ? '主线任务' : '']))]),
                       }, '添加任务'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('任务与事件表', quests)),
+                      h('span', null, tableTitle(displayTitleFor('quests', '任务与事件表'), quests)),
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
                         disabled: summarizing || saving || resetting || deleting || confirmReset || !!editing || !!deletingCode,
@@ -2461,14 +2455,7 @@ window.__ModuleLoader__.load({
                     quests && quests.rows.length
                       ? h(React.Fragment, null, quests.rows.map((quest, index) => h(React.Fragment, { key: `${quest.quest_name}-${index}` },
                           ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
-                          ...fieldView('任务名称', 'quest_name', quest.quest_name),
-                          ...fieldView('任务类型', 'quest_type', quest.quest_type),
-                          ...fieldView('发布者', 'issuer', quest.issuer),
-                          ...fieldView('详细描述', 'detail_desc', quest.detail_desc),
-                          ...fieldView('当前进度', 'current_progress', quest.current_progress),
-                          ...fieldView('任务时限', 'time_limit', quest.time_limit),
-                          ...fieldView('奖励', 'reward', quest.reward),
-                          ...fieldView('惩罚', 'penalty', quest.penalty))))
+                          ...templateColumnsFor('quests').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, quest[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, quests ? '当前没有进行中的任务或待办。' : '尚未生成任务与事件，整理后显示。')))
           : null,
         view
@@ -2478,36 +2465,47 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-global-title' }, '编辑重要角色表'),
                     charactersDraft.length === 0 ? h('div', { className: 'sj-global-empty' }, '暂无角色，点「添加角色」新增。') : null,
                     charactersDraft.map((row, index) => h('div', { className: 'sj-skill-row', key: index },
-                      h('input', { className: 'sj-input', placeholder: '姓名（必填）', value: row.name ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'name', event.target.value) }),
-                      h('select', { className: 'sj-input', value: row.is_absent ?? '否', disabled: saving, onChange: event => updateCharacterDraft(index, 'is_absent', event.target.value) },
-                        h('option', { value: '否' }, '未离场'), h('option', { value: '是' }, '已离场')),
-                      h('input', {
-                        className: 'sj-input', placeholder: row.age_anchor ? '性别/年龄（由年龄锚点自动计算）' : '性别/年龄',
-                        value: row.gender_age ?? '', disabled: saving || Boolean(row.age_anchor),
-                        onChange: event => updateCharacterDraft(index, 'gender_age', event.target.value),
+                      templateColumnsFor('importantCharacters').map(column => {
+                        const key = column.key
+                        if (key === 'age_anchor') {
+                          return h(React.Fragment, { key },
+                            renderAnchorEditor({
+                              anchor: row.age_anchor,
+                              gender: row.gender,
+                              onChangeKind: kind => setCharacterAnchorKind(index, kind),
+                              onChangeGender: value => updateCharacterDraft(index, 'gender', value),
+                              onChange: changes => updateCharacterAnchor(index, changes),
+                            }))
+                        }
+                        if (key === 'gender' && templateColumnsFor('importantCharacters').some(item => item.key === 'age_anchor')) return null
+                        if (key === 'is_absent') {
+                          return h('select', { key, className: 'sj-input', value: row.is_absent ?? '否', disabled: saving, onChange: event => updateCharacterDraft(index, key, event.target.value) },
+                            h('option', { value: '否' }, '未离场'), h('option', { value: '是' }, '已离场'))
+                        }
+                        const placeholders = {
+                          name: '姓名（必填）', brief_intro: '一句话介绍（≤15字）', appearance: '外貌特征',
+                          key_items: '持有重要物品（分号分隔）', past_experience: '过往经历（≤300字）',
+                        }
+                        const placeholder = key === 'gender_age'
+                          ? (row.age_anchor ? `${column.name}（由年龄锚点自动计算）` : column.name)
+                          : (placeholders[key] || column.name)
+                        return h('input', {
+                          key, className: 'sj-input', placeholder,
+                          value: row[key] ?? '', disabled: saving || (key === 'gender_age' && Boolean(row.age_anchor)),
+                          onChange: event => updateCharacterDraft(index, key, event.target.value),
+                        })
                       }),
-                      renderAnchorEditor({
-                        anchor: row.age_anchor,
-                        gender: row.gender,
-                        onChangeKind: kind => setCharacterAnchorKind(index, kind),
-                        onChangeGender: value => updateCharacterDraft(index, 'gender', value),
-                        onChange: changes => updateCharacterAnchor(index, changes),
-                      }),
-                      h('input', { className: 'sj-input', placeholder: '一句话介绍（≤15字）', value: row.brief_intro ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'brief_intro', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '外貌特征', value: row.appearance ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'appearance', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '持有重要物品（分号分隔）', value: row.key_items ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'key_items', event.target.value) }),
-                      h('input', { className: 'sj-input', placeholder: '过往经历（≤300字）', value: row.past_experience ?? '', disabled: saving, onChange: event => updateCharacterDraft(index, 'past_experience', event.target.value) }),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: () => setCharactersDraft(prev => prev.filter((_, i) => i !== index)) }, '移除'))),
                     h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
                       h('button', {
                         type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving,
-                        onClick: () => setCharactersDraft(prev => [...prev, { name: '', is_absent: '否', gender_age: '', brief_intro: '', appearance: '', key_items: '', past_experience: '' }]),
+                        onClick: () => setCharactersDraft(prev => [...prev, Object.fromEntries(templateColumnsFor('importantCharacters').map(column => [column.key, column.key === 'is_absent' ? '否' : '']))]),
                       }, '添加角色'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: saving, onClick: cancelEdit }, '取消'),
                       h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: saving, onClick: saveEdit }, saving ? '保存中…' : '保存')))
                 : h(React.Fragment, null,
                     h('div', { className: 'sj-global-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
-                      h('span', null, tableTitle('重要角色表', characters)),
+                      h('span', null, tableTitle(displayTitleFor('importantCharacters', '重要角色表'), characters)),
                       h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
                         characters && characters.rows.length
                           ? h('button', {
@@ -2524,15 +2522,7 @@ window.__ModuleLoader__.load({
                     characters && characters.rows.length
                       ? h(React.Fragment, null, characters.rows.map((character, index) => h(React.Fragment, { key: `${character.name}-${index}` },
                           ...(index > 0 ? [h('div', { className: 'sj-view-sep', key: 'sep' })] : []),
-                          ...fieldView('姓名', 'name', character.name),
-                          ...fieldView('是否离场', 'is_absent', character.is_absent),
-                          ...fieldView('性别/年龄', 'gender_age', character.gender_age),
-                          ...(character.gender ? fieldView('性别', 'gender', character.gender) : []),
-                          ...(character.age_anchor ? fieldView('年龄锚点', 'age_anchor', formatAgeAnchor(character.age_anchor)) : []),
-                          ...fieldView('一句话介绍', 'brief_intro', character.brief_intro),
-                          ...fieldView('外貌特征', 'appearance', character.appearance),
-                          ...fieldView('持有重要物品', 'key_items', character.key_items),
-                          ...fieldView('过往经历', 'past_experience', character.past_experience))))
+                          ...templateColumnsFor('importantCharacters').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, character[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。')))
           : null,
         ),

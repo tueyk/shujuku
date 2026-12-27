@@ -3840,3 +3840,125 @@ test('更新配置：自动整理按批大小分批消化新楼层并记住每�
   assert.equal(view.coveredThrough, 3)
   assert.equal(view.updateMeta.floors.chronicle, 3)
 })
+
+test('模板列：系统表可改表名、字段名、增删列，提示词、提交格式、视图与注入都按列生效', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：沈砚在雨夜查看现场。', 'v1', '查看现场')
+  const preset = {
+    version: 1,
+    sheets: [
+      {
+        key: 'globalState', builtin: true, name: '世界状态',
+        columns: [
+          { key: 'current_location', name: '所在地' },
+          { key: 'elapsed_time', name: '流逝' },
+          { key: 'weather', name: '天气' },
+        ],
+        update: { auto: true, frequency: 1, skipFloors: 0 },
+      },
+      {
+        key: 'protagonist', builtin: true, name: '人物档案',
+        columns: [
+          { key: 'char_name', name: '姓名' },
+          { key: 'gender_age', name: '性别年龄' },
+          { key: 'title', name: '称号' },
+        ],
+        update: { auto: true, frequency: 1, skipFloors: 0 },
+      },
+      {
+        key: 'protagonistSkills', builtin: true, name: '功法',
+        columns: [
+          { key: 'skill_name', name: '名称' },
+          { key: 'skill_type', name: '类型' },
+          { key: 'grade', name: '品阶' },
+        ],
+        update: { auto: true, frequency: 1, skipFloors: 0 },
+      },
+    ],
+  }
+  await callHost(host, 'save-template-preset', { name: '自定义系统表', template: preset, activate: true })
+  const listed = await callHost(host, 'templates', { gameId: GAME })
+  const listedSkills = listed.template.sheets.find(sheet => sheet.key === 'protagonistSkills')
+  assert.deepEqual(listedSkills.columns.map(column => [column.key, column.name]), [['skill_name', '名称'], ['skill_type', '类型'], ['grade', '品阶']])
+  const listedGlobal = listed.template.sheets.find(sheet => sheet.key === 'globalState')
+  assert.deepEqual(listedGlobal.columns.map(column => column.key), ['current_location', 'elapsed_time', 'weather'])
+  assert.equal(listed.template.sheets.find(sheet => sheet.key === 'protagonist').name, '人物档案')
+
+  let schema = null
+  host.setRunTask(async input => {
+    const tool = input.tools[0]
+    schema = tool.parameters
+    assert.ok(input.prompt.includes('世界状态'))
+    assert.ok(input.prompt.includes('所在地'))
+    assert.ok(input.prompt.includes('weather'))
+    assert.ok(input.prompt.includes('天气'))
+    assert.ok(input.prompt.includes('人物档案'))
+    assert.ok(input.prompt.includes('title'))
+    const result = await tool.execute(completeSubmission([fields(1)], {
+      global_state: { current_location: '新城区', elapsed_time: '10分', weather: '雨' },
+      protagonist: { char_name: '沈砚', gender_age: '男/20', title: '侦探' },
+      protagonist_skills: [{ skill_name: '剑气', skill_type: '主动', grade: '黄阶' }],
+    }))
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: '已提交' }
+  })
+  assert.equal((await callHost(host, 'summarize', { gameId: GAME })).ok, true)
+  // 提交格式按模板列生成：隐藏列不再要求，扩展列进入 schema
+  assert.ok(schema.properties.global_state.properties.current_location)
+  assert.ok(schema.properties.global_state.properties.elapsed_time)
+  assert.ok(schema.properties.global_state.properties.weather)
+  assert.equal(schema.properties.global_state.properties.baseline_time, undefined)
+  assert.equal(schema.properties.global_state.properties.cur_time, undefined)
+  assert.deepEqual(schema.properties.global_state.required, ['current_location', 'elapsed_time'])
+  assert.ok(schema.properties.protagonist.properties.char_name)
+  assert.ok(schema.properties.protagonist.properties.gender_age)
+  assert.ok(schema.properties.protagonist.properties.title)
+  assert.equal(schema.properties.protagonist.properties.appearance, undefined)
+  assert.deepEqual(schema.properties.protagonist.required, ['char_name', 'gender_age'])
+  assert.ok(schema.properties.protagonist_skills.items.properties.grade)
+  assert.equal(schema.properties.protagonist_skills.items.properties.skill_level, undefined)
+  assert.equal(schema.properties.protagonist_skills.items.properties.effect_desc, undefined)
+  assert.deepEqual(schema.properties.protagonist_skills.items.required, ['skill_name', 'skill_type'])
+
+  const first = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(first.globalState.current_location, '新城区')
+  assert.equal(first.globalState.weather, '雨')
+  assert.equal(first.globalState.elapsed_time, '10分')
+  assert.ok(first.globalState.cur_time.endsWith('00:10'))
+  assert.equal(first.protagonist.title, '侦探')
+  assert.equal(first.protagonistSkills.rows[0].grade, '黄阶')
+  assert.equal(first.template.sheets.find(sheet => sheet.key === 'protagonistSkills').columns[2].name, '品阶')
+
+  // 再次整理：模型只按模板列提交技能，扩展列值保存
+  host.addTurn('第三轮正文：沈砚继续查案。', 'v1', '继续查案')
+  host.setRunTask(submitRows([fields(2)], {
+    global_state: { current_location: '新城区', elapsed_time: '5分', weather: '晴' },
+    protagonist: { char_name: '沈砚', gender_age: '男/20', title: '私家侦探' },
+    protagonist_skills: [{ skill_name: '剑气', skill_type: '主动', grade: '玄阶' }],
+  }))
+  assert.equal((await callHost(host, 'summarize', { gameId: GAME })).ok, true)
+  const second = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(second.protagonistSkills.rows[0].grade, '玄阶')
+  assert.equal(second.globalState.weather, '晴')
+  assert.equal(second.protagonist.title, '私家侦探')
+
+  // 手动编辑同样按列校验并保存扩展列
+  await callHost(host, 'update-skills', { gameId: GAME, rows: [{ skill_name: '剑气', skill_type: '被动', grade: '地阶' }] })
+  const edited = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(edited.protagonistSkills.rows[0].skill_type, '被动')
+  assert.equal(edited.protagonistSkills.rows[0].grade, '地阶')
+  await callHost(host, 'update-global', { gameId: GAME, patch: { current_location: '旧城门', elapsed_time: '5分', weather: '雾' } })
+  const editedGlobal = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(editedGlobal.globalState.weather, '雾')
+  assert.equal(editedGlobal.globalState.current_location, '旧城门')
+
+  // 注入按模板列渲染表名、列名、扩展列
+  const section = await host.turnSectionDef.text({ gameId: GAME, turn: 2, input: '继续' })
+  assert.ok(section.includes('世界状态表'))
+  assert.ok(section.includes('| 所在地 | 流逝 | 天气 |'))
+  assert.ok(section.includes('雾'))
+  assert.ok(section.includes('功法表'))
+  assert.ok(section.includes('| 名称 | 类型 | 品阶 |'))
+  assert.ok(section.includes('地阶'))
+  assert.ok(!section.includes('| 技能等级/阶段 |'))
+})
