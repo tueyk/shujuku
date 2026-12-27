@@ -64,6 +64,7 @@ window.__ModuleLoader__.load({
   --sj-ok: var(--dsw-alias-state-success-primary, #248a68);
   display: flex; flex-direction: column; gap: 10px;
   height: 100%; min-height: 0; overflow-y: auto; padding: 10px 10px 24px;
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1, Canvas));
   box-sizing: border-box; color: var(--sj-ink); font-size: 13px; line-height: 1.6;
 }
 .sj-panel * { box-sizing: border-box; }
