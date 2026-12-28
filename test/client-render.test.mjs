@@ -1103,7 +1103,7 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   const autoIndex = allNodes.findIndex(el => el.props?.className === 'sj-auto')
   assert.ok(confirmIndex >= 0 && confirmIndex < firstCardIndex && confirmIndex < autoIndex, '重置二次确认应紧跟顶部操作区，位于卡片与自动整理设置之前')
     assert.ok(text.includes('将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
-  assert.ok(text.includes('聊天正文、其它对局、其它分支、自动整理设置、经典窗口与按人物卡的附带设置不受影响'))
+  assert.ok(text.includes('聊天正文、其它对局、其它分支、自动整理设置与经典窗口设置不受影响'))
   await buttonByLabel(tree, '确认重置数据库').props.onClick()
   await settle()
   assert.deepEqual(calls.filter(call => call.route === 'shujuku/reset-database').map(call => call.args), [{ gameId: 'g1' }])
@@ -1119,112 +1119,37 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   harness.unmount()
 })
 
-test('client.js Panel：按人物卡展示附带开关，切换调用 set-injection 并更新勾选；纪要表固定不可关', async () => {
+test('client.js Panel：设置页不再显示随正文附带的数据，也不调用已移除的按人物卡注入接口', async () => {
   const { harness, Panel } = loadPanelModule()
   const calls = []
-  let settings = {
-    available: true,
-    tables: [
-      { key: 'chronicle', label: '纪要表', locked: true, inject: true },
-      { key: 'globalState', label: '全局数据表', locked: false, inject: true },
-      { key: 'protagonist', label: '主角信息表', locked: false, inject: true },
-      { key: 'options', label: '选项表', locked: false, inject: true },
-      { key: 'protagonistSkills', label: '主角技能表', locked: false, inject: true },
-      { key: 'inventory', label: '背包物品表', locked: false, inject: true },
-      { key: 'quests', label: '任务与事件表', locked: false, inject: true },
-      { key: 'importantCharacters', label: '重要角色表', locked: false, inject: true },
-    ],
-  }
   const ui = {
     apiVersion: 2,
     async callHost(route, args) {
+      calls.push(route)
       if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
-      calls.push({ route, args: structuredClone(args) })
+      if (route === 'shujuku/compaction-settings') return { ok: true, hostSupports: false }
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
-      if (route === 'shujuku/injection-settings') return structuredClone(settings)
-      if (route === 'shujuku/set-injection') {
-        const table = settings.tables.find(item => item.key === args.table)
-        table.inject = args.enabled === true
-        return { ok: true, table: args.table, inject: table.inject }
-      }
-      throw new Error(`意外的宿主调用：${route}`)
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
+      if (route === 'shujuku/injection-settings' || route === 'shujuku/set-injection') throw new Error(`已移除的接口不应调用：${route}`)
+      throw new Error(`意外的宿主调用：${route} ${args === undefined ? '' : JSON.stringify(args)}`)
     },
   }
   const render = () => Panel({ ui, gameId: 'g1' })
   let tree = harness.render(render)
-  for (let i = 0; i < 6; i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 0))
-    tree = harness.render(render)
-  }
-  const settle = async () => {
-    for (let i = 0; i < 3; i += 1) {
-      await new Promise(resolve => setTimeout(resolve, 0))
-      tree = harness.render(render)
-    }
-  }
-  let text = textOf(tree)
-  assert.ok(text.includes('随正文附带的数据'))
-  assert.ok(text.includes('按人物卡保存，同一人物卡的对局共用'))
-  assert.ok(text.includes('纪要表'))
-  const checkboxOf = key => {
-    const input = elementsOf(tree).find(el => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['data-table'] === key)
-    assert.ok(input, `应有 ${key} 复选框`)
-    return input
-  }
-  const chronicle = checkboxOf('chronicle')
-  assert.equal(chronicle.props.checked, true)
-  assert.equal(chronicle.props.disabled, true)
-  const protagonist = checkboxOf('protagonist')
-  assert.equal(protagonist.props.checked, true)
-  assert.equal(protagonist.props.disabled, false)
-
-  await protagonist.props.onChange()
-  await settle()
-  assert.deepEqual(calls.filter(call => call.route === 'shujuku/set-injection'), [
-    { route: 'shujuku/set-injection', args: { gameId: 'g1', table: 'protagonist', enabled: false } },
-  ])
-  assert.equal(checkboxOf('protagonist').props.checked, false)
-  text = textOf(tree)
-  assert.ok(text.includes('主角信息表：已关闭随正文附带。'))
-  assert.ok(calls.some(call => call.route === 'shujuku/logs'))
-  harness.unmount()
-})
-
-test('client.js Panel：未绑定人物卡时展示原因，全部保持勾选且不可切换', async () => {
-  const { harness, Panel } = loadPanelModule()
-  const ui = {
-    apiVersion: 2,
-    async callHost(route) {
-      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
-      if (route === 'shujuku/read') return structuredClone(fullView())
-      if (route === 'shujuku/logs') return { entries: [] }
-      if (route === 'shujuku/settings') return { autoSummarize: false }
-      if (route === 'shujuku/injection-settings') {
-        return {
-          available: false,
-          reason: '当前对局未绑定人物卡，保持全部注入。',
-          tables: [
-            { key: 'chronicle', label: '纪要表', locked: true, inject: true },
-            { key: 'protagonist', label: '主角信息表', locked: false, inject: true },
-          ],
-        }
-      }
-      throw new Error(`意外的宿主调用：${route}`)
-    },
-  }
-  const render = () => Panel({ ui, gameId: 'g1' })
-  let tree = harness.render(render)
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 0))
     tree = harness.render(render)
   }
   const text = textOf(tree)
-  assert.ok(text.includes('当前对局未绑定人物卡，保持全部注入。'))
-  const inputs = elementsOf(tree).filter(el => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['data-table'])
-  assert.equal(inputs.length, 2)
-  assert.ok(inputs.every(input => input.props.checked === true && input.props.disabled === true))
+  assert.ok(!text.includes('随正文附带的数据'))
+  assert.ok(!text.includes('取消勾选后，该项不再随正文附带'))
+  assert.equal(elementsOf(tree).filter(el => el.type === 'input' && el.props?.['data-table']).length, 0)
+  assert.ok(text.includes('经典记忆窗口'))
+  assert.ok(text.includes('备份与迁移') && text.includes('整理与清理'))
+  assert.ok(!calls.includes('shujuku/injection-settings') && !calls.includes('shujuku/set-injection'))
   harness.unmount()
 })
 
@@ -1291,9 +1216,6 @@ test('client.js Panel：经典窗口可保存，大总结只读展示，已归�
         return { ok: true, ...classic }
       }
       if (route === 'shujuku/classic-backfill') return { ok: true, generated: 2, hiddenRows: 3, batches: 2 }
-      if (route === 'shujuku/injection-settings') {
-        return { available: false, reason: '当前对局未绑定人物卡，保持全部注入。', tables: [] }
-      }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
@@ -1373,7 +1295,6 @@ test('client.js Panel：导出 JSON v2 带大总结与隐藏状态，导入 v2 �
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
       if (route === 'shujuku/restore-tables') return { ok: true, restored: 1, classicRestored: true }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -1459,7 +1380,6 @@ test('client.js Panel：宿主压缩模式在打开期间变化，刷新后切�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
@@ -1495,7 +1415,7 @@ test('client.js Panel：宿主压缩模式在打开期间变化，刷新后切�
 test('client.js Panel：打开时宿主重启或处理函数尚未挂载导致 Failed to fetch/没有名为，自动重试后完整加载，不显示半截错误', async () => {
   const { harness, Panel } = loadPanelModule()
   const view = fullView()
-  const attempts = { status: 0, read: 0, logs: 0, settings: 0, injection: 0, classic: 0 }
+  const attempts = { status: 0, read: 0, logs: 0, settings: 0, classic: 0 }
   const ui = {
     apiVersion: 2,
     async callHost(route) {
@@ -1520,11 +1440,6 @@ test('client.js Panel：打开时宿主重启或处理函数尚未挂载导致 F
         attempts.settings += 1
         if (attempts.settings === 1) throw new TypeError('Failed to fetch')
         return { autoSummarize: false }
-      }
-      if (route === 'shujuku/injection-settings') {
-        attempts.injection += 1
-        if (attempts.injection === 1) throw new TypeError('Failed to fetch')
-        return { available: false, reason: '当前对局未绑定人物卡，保持全部注入。', tables: [] }
       }
       if (route === 'shujuku/classic-settings') {
         attempts.classic += 1
@@ -1613,7 +1528,6 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '当前对局未绑定人物卡，保持全部注入。', tables: [] }
       if (route === 'shujuku/templates') return { ok: true, template: { sheets: [] }, presets: [], activePreset: '默认模板' }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -1728,7 +1642,6 @@ test('client.js Panel：轮询发现门控关闭后刷新开关状态，不在�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: true }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
       if (route === 'shujuku/templates') return { ok: true, template: { sheets: [] }, presets: [], activePreset: '默认模板' }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -1954,7 +1867,6 @@ test('client.js Panel 调试日志：关键词与级别筛选、显示条数、�
       if (route === 'shujuku/logs') return { entries: structuredClone(entries) }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
       if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -2035,7 +1947,6 @@ test('client.js Panel 未保存状态：页签与顶部提示同步，离开前�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
       if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -2097,7 +2008,6 @@ test('client.js Panel 更新配置：节奏预设、折叠高级参数、自定�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: true }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
       if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
       if (route === 'shujuku/set-update-settings') {
         view.updateSettings = structuredClone(args.patch)
@@ -2177,7 +2087,6 @@ test('client.js Panel 模板作用域：顶部固定显示当前对局与全局�
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
       if (route === 'shujuku/templates') {
         return {
           ok: true, activePreset: '我的全局模板', gameMode: view.templateInfo.mode, gamePresetName: view.templateInfo.presetName,
@@ -2337,14 +2246,6 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
       }
       if (route === 'shujuku/save-template-preset') return { ok: true, name: args.name }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') {
-        return {
-          available: true,
-          tables: view.template.sheets.map((sheet, index) => ({
-            key: sheet.key, label: `${sheet.name}表`, locked: index === 0, inject: true,
-          })),
-        }
-      }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
@@ -2442,7 +2343,6 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
 
   // 保存为本局覆盖：提交的是结构化模板，含改名、字段、更新节奏与保留的初始行
-  const injectionCallsBeforeSave = calls.filter(call => call.route === 'shujuku/injection-settings').length
   await buttonByLabel(panel(), '保存为本局覆盖').props.onClick()
   for (let i = 0; i < 4; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -2467,10 +2367,7 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   assert.equal(savedScope.props['data-template-scope'], 'override')
   assert.ok(textOf(savedScope).includes('当前对局：本局单独覆盖'))
   assert.ok(textOf(savedScope).includes('已覆盖'))
-  assert.ok(calls.filter(call => call.route === 'shujuku/injection-settings').length > injectionCallsBeforeSave, '模板保存后应重新读取随正文附带的数据清单')
-  const refreshedInjectionItems = elementsOf(tree).filter(el => el.props?.className === 'sj-inject-item')
-  assert.ok(refreshedInjectionItems.some(el => textOf(el).includes('关系人物表')))
-  assert.ok(!refreshedInjectionItems.some(el => textOf(el).includes('人物志表')))
+  assert.ok(!calls.some(call => call.route === 'shujuku/injection-settings' || call.route === 'shujuku/set-injection'), '模板保存后不再读取或写入已移除的按人物卡注入接口')
 
   // 另存为全局预设：带名称提交，不改变当前表单
   elementsOf(panel()).find(el => el.props?.placeholder === '例如：带人物志模板').props.onChange({ target: { value: '我的模板' } })
@@ -2643,7 +2540,6 @@ test('client.js Panel：系统表可删除与恢复；被删除的系统表卡�
       if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: view.template }
       if (route === 'shujuku/set-game-template') return { ok: true, mode: args.mode, template: args.template }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, tables: [], reason: '测试' }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
