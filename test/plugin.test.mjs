@@ -4795,6 +4795,33 @@ test('LLM 召回在读取阶段关闭本局开关：不再调用默认模型且�
   await expectPreRegistrationSwitchCancels(host => callHost(host, 'set-game-compaction', { gameId: GAME, enabled: false }))
 })
 
+test('运行门控读取期间关闭总开关：旧门控结果作废且不构建注入计划', async () => {
+  const host = createFakeHost()
+  host.gameDataMap.set(GAME, { memoryStrategy: 'llm', compactionEnabled: true })
+  host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
+  const originalReadGameData = host.tavern.readGameData
+  let startedResolve
+  const started = new Promise(resolve => { startedResolve = resolve })
+  let releaseRead = null
+  let firstRead = true
+  host.tavern.readGameData = async args => {
+    if (firstRead) {
+      firstRead = false
+      startedResolve()
+      await new Promise(resolve => { releaseRead = resolve })
+    }
+    return await originalReadGameData.call(host.tavern, args)
+  }
+  const pending = host.turnSectionDef.text({ gameId: GAME, turn: 2, input: '读取门控中关闭', storyTurn: 2 })
+  await started
+  const settings = await callHost(host, 'set-compaction-master', { enabled: false })
+  assert.equal(settings.masterEnabled, false)
+  releaseRead()
+  assert.equal(await pending, '')
+  await callHost(host, 'set-compaction-master', { enabled: true })
+  assert.deepEqual((await callHost(host, 'memory-receipts', { gameId: GAME })).entries, [])
+})
+
 test('LLM 策略在纪要表未启用时跳过模型调用，其它来源照常且账单记录跳过', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')

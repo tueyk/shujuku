@@ -322,6 +322,7 @@ window.__ModuleLoader__.load({
       const receiptsRequestRef = React.useRef(0)
       const settingsRequestRef = React.useRef(0)
       const strategySaveRequestRef = React.useRef(0)
+      const settingsMutationRef = React.useRef(0)
       const gameIdRef = React.useRef(gameId)
       gameIdRef.current = gameId
       const callRead = React.useCallback(async (path, args) => {
@@ -450,6 +451,7 @@ window.__ModuleLoader__.load({
 
       const loadSettings = React.useCallback(async () => {
         const requestId = ++settingsRequestRef.current
+        const mutationVersion = settingsMutationRef.current
         const requestedGameId = gameId
         if (!requestedGameId) {
           if (mountedRef.current) {
@@ -462,13 +464,13 @@ window.__ModuleLoader__.load({
         }
         try {
           const result = await callRead('settings', { gameId })
-          if (!mountedRef.current || settingsRequestRef.current !== requestId || gameIdRef.current !== requestedGameId) return
+          if (!mountedRef.current || settingsRequestRef.current !== requestId || gameIdRef.current !== requestedGameId || settingsMutationRef.current !== mutationVersion) return
           setAutoSummarize(result?.autoSummarize === true)
           setMemoryStrategy(result?.memoryStrategy === 'llm' ? 'llm' : 'classic')
           setAutoLoaded(true)
           setStrategyLoaded(true)
         } catch {
-          if (mountedRef.current && settingsRequestRef.current === requestId && gameIdRef.current === requestedGameId) {
+          if (mountedRef.current && settingsRequestRef.current === requestId && gameIdRef.current === requestedGameId && settingsMutationRef.current === mutationVersion) {
             setAutoLoaded(false)
             setStrategyLoaded(false)
           }
@@ -1298,6 +1300,7 @@ window.__ModuleLoader__.load({
         const next = event?.target?.value === 'llm' ? 'llm' : 'classic'
         if (next === memoryStrategy) return
         const saveId = ++strategySaveRequestRef.current
+        settingsMutationRef.current += 1
         // 保存策略期间到达的旧 settings 读取结果不能再覆盖本次选择。
         settingsRequestRef.current += 1
         setStrategyBusy(true)
@@ -1317,6 +1320,8 @@ window.__ModuleLoader__.load({
           }
           if (gameIdRef.current === requestedGameId) await loadLogs()
         } finally {
+          // 保存期间新发出的 settings 读取也一并视为旧快照，避免覆盖保存后的策略显示。
+          settingsMutationRef.current += 1
           if (mountedRef.current && gameIdRef.current === requestedGameId && strategySaveRequestRef.current === saveId) {
             setStrategyBusy(false)
           }
@@ -1715,8 +1720,9 @@ window.__ModuleLoader__.load({
       })
 
       const onRefresh = () => {
-        if (!gameId || loading || summarizing || saving || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
+        if (!gameId || loading || summarizing || saving || strategyBusy || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
         load({ silent: true })
+        loadSettings()
         loadLogs()
         loadInjectionSettings()
         loadClassicSettings()
@@ -2106,13 +2112,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sj-inject-hint' }, '总开关关闭时，本插件所有功能不运行。首次开启后，新创建的对局默认开启本局接管，此前的对局默认关闭；关闭期间新建的对局默认关闭。单局开关可随时调整，关闭总开关不会清除单局设置。'),
             h('label', { className: 'sj-check', key: 'compaction-master' },
               h('input', {
-                type: 'checkbox', checked: compactionSettings.masterEnabled === true, disabled: compactionBusy,
+                type: 'checkbox', checked: compactionSettings.masterEnabled === true, disabled: compactionBusy || strategyBusy,
                 'data-compaction-master': '1', 'aria-label': '总开关', onChange: onToggleCompactionMaster,
               }),
               h('span', null, '总开关（整个插件）')),
             h('label', { className: 'sj-check', key: 'compaction-game' },
               h('input', {
-                type: 'checkbox', checked: compactionSettings.gameSetting === true, disabled: compactionBusy || !gameId,
+                type: 'checkbox', checked: compactionSettings.gameSetting === true, disabled: compactionBusy || strategyBusy || !gameId,
                 'data-compaction-game': '1', 'aria-label': '本局接管', onChange: onToggleGameCompaction,
               }),
               h('span', null, '本局由数据库接管')),
