@@ -215,6 +215,12 @@ window.__ModuleLoader__.load({
     }
     const receiptTableLabel = key => RECEIPT_TABLE_LABELS[key] || String(key || '未知表')
     const receiptListText = list => (Array.isArray(list) && list.length > 0 ? list.join('、') : '无')
+    const receiptRowEntries = (keys, rows, labelOf = value => String(value)) => {
+      const list = Array.isArray(keys) ? keys : []
+      if (list.length === 0) return '无'
+      const rowMap = rows && typeof rows === 'object' ? rows : {}
+      return list.map(key => `${labelOf(key)}${Number.isFinite(rowMap[key]) ? ` ${rowMap[key]} 行` : ''}`).join('、')
+    }
     const formatReceiptSummary = entry => {
       const budget = entry?.budget || {}
       const omitted = entry?.omissions?.budget || {}
@@ -251,9 +257,9 @@ window.__ModuleLoader__.load({
       const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
       return [
         `预算：实际 ${usedSections} 段 / ${usedChars} 字；上限 ${maxSections} 段、单段 ${maxPer} 字（总容量 ${maxTotal} 字）`,
-        `数据表：${receiptListText((Array.isArray(tables.injected) ? tables.injected : []).map(receiptTableLabel))}；自定义表：${receiptListText(customTables.injected)}`,
+        `数据表：${receiptRowEntries(tables.injected, tables.rows, receiptTableLabel)}；自定义表：${receiptRowEntries(customTables.injected, customTables.rows)}`,
         `纪要：注入 ${chronicle.injected ?? 0} / 共 ${chronicle.total ?? 0} 条（已归纳未注入 ${chronicle.excludedConsolidated ?? 0} 条）`,
-        `大总结：注入 ${summaries.injected ?? 0} / 共 ${summaries.total ?? 0} 条；重要角色：索引${characters.indexInjected ? '已注入' : '未注入'}，命中 ${receiptListText(characters.matched)}（共 ${characters.total ?? 0} 名）`,
+        `大总结：注入 ${summaries.injected ?? 0} / 共 ${summaries.total ?? 0} 条；重要角色：索引${characters.indexInjected ? `已注入（${characters.injectedRows ?? '-'} 行）` : '未注入'}，命中 ${receiptListText(characters.matched)}（共 ${characters.total ?? 0} 名）`,
         `策略排除：已归纳纪要 ${policy.consolidatedChronicleRows ?? chronicle.excludedConsolidated ?? 0} 条；人物卡关闭的表：${disabledTables}；模板未启用的表：${templateInactive}`,
         `预算省略：${omitted.sections ?? 0} 段 / ${omitted.chars ?? 0} 字`,
       ]

@@ -2114,11 +2114,11 @@ test('client.js Panel 记忆账单：页签按需读取并展示策略、来源�
     strategyLabel: '经典表格记忆',
     budget: { maxCharsPerSection: 8000, maxSections: 2, maxTotalChars: 16000, usedChars: 7000, usedSections: 2 },
     sources: {
-      tables: { injected: ['globalState', 'inventory'] },
-      customTables: { injected: ['地点志'] },
+      tables: { injected: ['globalState', 'inventory'], rows: { globalState: 1, inventory: 2 } },
+      customTables: { injected: ['地点志'], rows: { 地点志: 3 } },
       chronicle: { total: 5, injected: 3, excludedConsolidated: 2 },
       bigSummaries: { total: 1, injected: 1 },
-      characters: { total: 2, indexInjected: true, matched: ['林默'] },
+      characters: { total: 2, indexInjected: true, injectedRows: 2, matched: ['林默'] },
     },
     omissions: {
       policy: { consolidatedChronicleRows: 2, disabledTables: ['protagonistSkills'], templateInactiveTables: ['quests'] },
@@ -2162,9 +2162,9 @@ test('client.js Panel 记忆账单：页签按需读取并展示策略、来源�
     '2/2 段（单段上限 8000 字）',
     '预算省略 1 段/1200 字',
     '预算：实际 2 段 / 7000 字；上限 2 段、单段 8000 字（总容量 16000 字）',
-    '数据表：全局数据表、背包物品表；自定义表：地点志',
+    '数据表：全局数据表 1 行、背包物品表 2 行；自定义表：地点志 3 行',
     '纪要：注入 3 / 共 5 条（已归纳未注入 2 条）',
-    '大总结：注入 1 / 共 1 条；重要角色：索引已注入，命中 林默（共 2 名）',
+    '大总结：注入 1 / 共 1 条；重要角色：索引已注入（2 行），命中 林默（共 2 名）',
     '策略排除：已归纳纪要 2 条；人物卡关闭的表：主角技能表；模板未启用的表：任务与事件表',
     '预算省略：1 段 / 1200 字',
   ]) {
