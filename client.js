@@ -1293,6 +1293,8 @@ window.__ModuleLoader__.load({
         const next = event?.target?.value === 'llm' ? 'llm' : 'classic'
         if (next === memoryStrategy) return
         const saveId = ++strategySaveRequestRef.current
+        // 保存策略期间到达的旧 settings 读取结果不能再覆盖本次选择。
+        settingsRequestRef.current += 1
         setStrategyBusy(true)
         setError('')
         setNotice('')

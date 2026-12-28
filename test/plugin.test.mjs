@@ -4763,6 +4763,38 @@ test('记忆策略读取失败：回退经典并在账单记录原因，恢复�
   assert.equal(receipt.llmRecall.status, 'ok')
 })
 
+async function expectPreRegistrationSwitchCancels(switchFn) {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '旧事概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' })
+  const originalGetGameCardId = host.tavern.getGameCardId
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let releaseCardId = null
+  host.tavern.getGameCardId = async args => {
+    enteredResolve()
+    await new Promise(resolve => { releaseCardId = resolve })
+    return await originalGetGameCardId.call(host.tavern, args)
+  }
+  const before = host.calls.runTask.length
+  const pending = host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '读取阶段关闭', storyTurn: 3 })
+  await entered
+  await switchFn(host)
+  releaseCardId()
+  assert.equal(await pending, '')
+  assert.equal(host.calls.runTask.length, before)
+}
+
+test('LLM 召回在读取阶段关闭总开关：不再调用默认模型且不注入', async () => {
+  await expectPreRegistrationSwitchCancels(host => callHost(host, 'set-compaction-master', { enabled: false }))
+})
+
+test('LLM 召回在读取阶段关闭本局开关：不再调用默认模型且不注入', async () => {
+  await expectPreRegistrationSwitchCancels(host => callHost(host, 'set-game-compaction', { gameId: GAME, enabled: false }))
+})
+
 test('LLM 召回与压缩接管互斥：关闭本局开关立即中止在途调用且不注入，重开后恢复', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
