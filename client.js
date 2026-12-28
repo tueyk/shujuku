@@ -214,6 +214,14 @@ window.__ModuleLoader__.load({
       importantCharacters: '重要角色表',
     }
     const receiptTableLabel = key => RECEIPT_TABLE_LABELS[key] || String(key || '未知表')
+    const LLM_FALLBACK_REASON_LABELS = {
+      timeout: '模型调用超时',
+      aborted: '调用已取消',
+      model_call_failed: '模型调用失败',
+      missing_recall_tag: '输出缺少召回标签',
+      no_valid_codes: '输出中没有有效的纪要编码',
+      host_run_task_unavailable: '宿主不支持后台模型调用',
+    }
     const receiptListText = list => (Array.isArray(list) && list.length > 0 ? list.join('、') : '无')
     const receiptRowEntries = (keys, rows, labelOf = value => String(value)) => {
       const list = Array.isArray(keys) ? keys : []
@@ -231,7 +239,9 @@ window.__ModuleLoader__.load({
       const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
       const parts = [
         formatLogTime({ at: entry?.recordedAt }),
-        entry?.strategyLabel || entry?.strategy || '未知策略',
+        entry?.fallback?.from === 'llm' && entry?.strategy === 'classic'
+          ? 'LLM 逻辑召回 → 回退经典'
+          : (entry?.strategyLabel || entry?.strategy || '未知策略'),
         `共 ${usedChars} 字 / 总容量 ${maxTotal} 字`,
         `${usedSections}/${maxSections} 段（单段上限 ${maxPer} 字）`,
       ]
@@ -255,14 +265,30 @@ window.__ModuleLoader__.load({
       const maxSections = Number.isFinite(budget.maxSections) ? budget.maxSections : '-'
       const maxPer = Number.isFinite(budget.maxCharsPerSection) ? budget.maxCharsPerSection : '-'
       const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
-      return [
+      const excludedBigSummaries = Number.isFinite(policy.excludedBigSummaries) && policy.excludedBigSummaries > 0
+        ? `；不注入大总结 ${policy.excludedBigSummaries} 条`
+        : ''
+      const lines = [
         `预算：实际 ${usedSections} 段 / ${usedChars} 字；上限 ${maxSections} 段、单段 ${maxPer} 字（总容量 ${maxTotal} 字）`,
         `数据表：${receiptRowEntries(tables.injected, tables.rows, receiptTableLabel)}；自定义表：${receiptRowEntries(customTables.injected, customTables.rows)}`,
         `纪要：注入 ${chronicle.injected ?? 0} / 共 ${chronicle.total ?? 0} 条（已归纳未注入 ${chronicle.excludedConsolidated ?? 0} 条）`,
         `大总结：注入 ${summaries.injected ?? 0} / 共 ${summaries.total ?? 0} 条；重要角色：索引${characters.indexInjected ? `已注入（${characters.injectedRows ?? '-'} 行）` : '未注入'}，命中 ${receiptListText(characters.matched)}（共 ${characters.total ?? 0} 名）`,
-        `策略排除：已归纳纪要 ${policy.consolidatedChronicleRows ?? chronicle.excludedConsolidated ?? 0} 条；人物卡关闭的表：${disabledTables}；模板未启用的表：${templateInactive}`,
+        `策略排除：已归纳纪要 ${policy.consolidatedChronicleRows ?? chronicle.excludedConsolidated ?? 0} 条${excludedBigSummaries}；人物卡关闭的表：${disabledTables}；模板未启用的表：${templateInactive}`,
         `预算省略：${omitted.sections ?? 0} 段 / ${omitted.chars ?? 0} 字`,
       ]
+      if (entry?.requestedStrategy === 'llm' || entry?.llmRecall) {
+        const llm = entry.llmRecall || {}
+        const selected = Array.isArray(llm.selected) && llm.selected.length > 0
+          ? llm.selected.map(item => `${item.code}${item.reason ? `(${item.reason})` : ''}`).join('、')
+          : (llm.status === 'ok'
+              ? (llm.reason === 'empty_catalog' ? '无（没有纪要）' : '无（合法空清单）')
+              : '无')
+        const fallbackReason = entry?.fallback?.reason
+          ? (LLM_FALLBACK_REASON_LABELS[entry.fallback.reason] || entry.fallback.reason)
+          : ''
+        lines.push(`LLM 召回：${llm.status === 'ok' ? '成功' : '失败'}；候选 ${llm.candidateCount ?? 0} 条 / 目录 ${llm.catalogChars ?? 0} 字；耗时 ${llm.elapsedMs ?? 0} ms；选中：${selected}${fallbackReason ? `；回退经典：${fallbackReason}` : ''}`)
+      }
+      return lines
     }
 
     function makeDraft(row) {
@@ -313,6 +339,8 @@ window.__ModuleLoader__.load({
       const [deletingCode, setDeletingCode] = React.useState(null)
       const [deleting, setDeleting] = React.useState(false)
       const [autoSummarize, setAutoSummarize] = React.useState(false)
+      const [memoryStrategy, setMemoryStrategy] = React.useState('classic')
+      const [strategyBusy, setStrategyBusy] = React.useState(false)
       const [autoLoaded, setAutoLoaded] = React.useState(false)
       const [autoBusy, setAutoBusy] = React.useState(false)
       const [injectionSettings, setInjectionSettings] = React.useState(null)
@@ -399,6 +427,7 @@ window.__ModuleLoader__.load({
           if (mountedRef.current) {
             setAutoSummarize(false)
             setAutoLoaded(false)
+            setMemoryStrategy('classic')
           }
           return
         }
@@ -406,6 +435,7 @@ window.__ModuleLoader__.load({
           const result = await callRead('settings', { gameId })
           if (mountedRef.current) {
             setAutoSummarize(result?.autoSummarize === true)
+            setMemoryStrategy(result?.memoryStrategy === 'llm' ? 'llm' : 'classic')
             setAutoLoaded(true)
           }
         } catch {
@@ -572,6 +602,8 @@ window.__ModuleLoader__.load({
         setDeletingCode(null)
         setDeleting(false)
         setAutoSummarize(false)
+        setMemoryStrategy('classic')
+        setStrategyBusy(false)
         setAutoLoaded(false)
         setAutoBusy(false)
         setInjectionSettings(null)
@@ -1201,6 +1233,31 @@ window.__ModuleLoader__.load({
           await loadLogs()
         } finally {
           if (mountedRef.current) setAutoBusy(false)
+        }
+      }
+
+      const onChangeMemoryStrategy = async event => {
+        if (!gameId || strategyBusy) return
+        const next = event?.target?.value === 'llm' ? 'llm' : 'classic'
+        if (next === memoryStrategy) return
+        setStrategyBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'set-memory-strategy', { gameId, strategy: next })
+          if (!mountedRef.current) return
+          const actual = result?.memoryStrategy === 'llm' ? 'llm' : 'classic'
+          setMemoryStrategy(actual)
+          setNotice(actual === 'llm' ? '本局已切换为 LLM 逻辑召回。' : '本局已切换为经典表格记忆。')
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current) {
+            setError(messageOf(err))
+            setLogsOpen(true)
+          }
+          await loadLogs()
+        } finally {
+          if (mountedRef.current) setStrategyBusy(false)
         }
       }
 
@@ -2012,6 +2069,24 @@ window.__ModuleLoader__.load({
             onClick: () => setActiveTab(tab.id),
           }, tab.label))),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'settings', role: 'tabpanel', style: { display: activeTab === 'settings' ? 'flex' : 'none' } },
+        h('div', { className: 'sj-inject' },
+          h('div', { className: 'sj-inject-title' }, '记忆策略'),
+          h('div', { className: 'sj-inject-hint' }, '按当前对局保存，新对局默认经典表格记忆。切换策略不会修改纪要与大总结数据，可随时切回。'),
+          h('label', { className: 'sj-field' },
+            h('span', { className: 'sj-label' }, '当前对局策略'),
+            h('select', {
+              className: 'sj-input', 'aria-label': '记忆策略', 'data-memory-strategy': 'select',
+              disabled: !gameId || strategyBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
+              value: memoryStrategy,
+              onChange: onChangeMemoryStrategy,
+            },
+              h('option', { value: 'classic' }, '经典表格记忆'),
+              h('option', { value: 'llm' }, 'LLM 逻辑召回'))),
+          h('div', { className: 'sj-inject-hint' }, strategyBusy
+            ? '正在保存策略…'
+            : memoryStrategy === 'llm'
+              ? '当前：LLM 逻辑召回。每轮正文前调用一次 DSH 酒馆默认模型，从全部纪要中选取相关条目；不注入大总结，失败时回退经典完整注入。'
+              : '当前：经典表格记忆。按现有规则注入未归纳纪要、大总结与其它数据。')),
         h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
           h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。DSH Tavern 的剧情前台压缩模式为「关闭」时本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),

@@ -209,3 +209,43 @@ test('记忆账单：视图附策略、来源用量、预算用量、策略排�
   assert.deepEqual(inactiveView.receipt.omissions.policy.templateInactiveTables, ['chronicle'])
   assert.ok(!inactiveView.chunks.join('\n').includes('<记忆回溯>'))
 })
+
+test('LLM 逻辑召回策略：候选包含已归纳纪要，只渲染选中的纪要且不注入大总结', () => {
+  const snapshot = sampleSnapshot({ hiddenRowIds: ['AM0001'] })
+  assert.equal(getMemoryStrategy('llm').id, 'llm')
+  const view = buildMemoryView({
+    snapshot,
+    scanText: '林默',
+    strategy: 'llm',
+    recall: { selected: [{ code: 'AM0001', reason: '茶馆旧事' }] },
+  })
+  assert.equal(view.strategy, 'llm')
+  assert.equal(view.strategyLabel, 'LLM 逻辑召回')
+  const text = view.chunks.join('\n\n')
+  // AM0001 已被经典归纳，但 LLM 策略的候选包含全部纪要，仍可被召回。
+  assert.ok(text.includes('第一段正文。'))
+  assert.ok(!text.includes('第二段正文。'))
+  assert.ok(text.includes('<记忆回溯>'))
+  assert.ok(!text.includes('<大总结>'))
+  assert.ok(!text.includes('第一阶段已经完整归纳。'))
+  assert.ok(text.includes('<已登场角色>'))
+  assert.ok(text.includes('# 重要角色表'))
+  assert.deepEqual(view.receipt.sources.chronicle, { total: 2, injected: 1, excludedConsolidated: 0 })
+  assert.deepEqual(view.receipt.sources.bigSummaries, { total: 1, injected: 0 })
+  assert.equal(view.receipt.omissions.policy.excludedBigSummaries, 1)
+
+  // 合法空清单也是成功：没有纪要正文，但其它经典来源照常。
+  const empty = buildMemoryView({
+    snapshot,
+    scanText: '林默',
+    strategy: 'llm',
+    recall: { selected: [] },
+  })
+  const emptyText = empty.chunks.join('\n\n')
+  assert.ok(!emptyText.includes('第一段正文。') && !emptyText.includes('第二段正文。'))
+  assert.ok(!emptyText.includes('<记忆回溯>'))
+  assert.ok(!emptyText.includes('<大总结>'))
+  assert.ok(emptyText.includes('# 重要角色表'))
+  assert.equal(empty.receipt.sources.chronicle.injected, 0)
+  assert.equal(empty.receipt.sources.bigSummaries.injected, 0)
+})

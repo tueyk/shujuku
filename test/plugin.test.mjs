@@ -351,7 +351,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/memory-receipts', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/memory-receipts', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-memory-strategy', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   assert.equal(host.turnSectionDefs.length, 32)
@@ -977,16 +977,16 @@ test('删光全部纪要后仍保留整理进度，重置后可重新生成', as
 
 test('自动整理设置：默认关闭，按局保存在整局数据，非法开关拒绝', async () => {
   const host = createFakeHost()
-  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false, memoryStrategy: 'classic' })
   assert.deepEqual(await callHost(host, 'set-auto', { gameId: GAME, enabled: true }), { ok: true, autoSummarize: true })
-  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true, memoryStrategy: 'classic' })
   assert.deepEqual(host.gameDataMap.get(GAME), { autoSummarize: true })
   assert.equal(host.calls.runTask.length, 0) // 仅开启设置不立即调用模型
 
   await assert.rejects(callHost(host, 'set-auto', { gameId: GAME, enabled: 'yes' }), /布尔值/)
-  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: true, memoryStrategy: 'classic' })
   assert.deepEqual(await callHost(host, 'set-auto', { gameId: GAME, enabled: false }), { ok: true, autoSummarize: false })
-  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false, memoryStrategy: 'classic' })
   assert.ok((await callHost(host, 'logs', { limit: 100 })).entries.some(entry => entry.stage === 'settings' && entry.level === 'error'))
 })
 
@@ -4130,4 +4130,123 @@ test('每轮记忆账单：每局最多保留最近 50 条，服务销毁后清�
   host.dispose()
   const afterDispose = await callHost(host, 'memory-receipts', { gameId: GAME })
   assert.deepEqual(afterDispose.entries, [])
+})
+
+test('记忆策略设置：按局保存，默认经典，非法值拒绝', async () => {
+  const host = createFakeHost()
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false, memoryStrategy: 'classic' })
+  assert.deepEqual(await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' }), { ok: true, memoryStrategy: 'llm' })
+  assert.deepEqual(await callHost(host, 'settings', { gameId: GAME }), { autoSummarize: false, memoryStrategy: 'llm' })
+  assert.equal(host.gameDataMap.get(GAME).memoryStrategy, 'llm')
+  await assert.rejects(callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'bogus' }), /记忆策略无效/)
+  assert.equal(host.gameDataMap.get(GAME).memoryStrategy, 'llm')
+  await assert.rejects(callHost(host, 'set-memory-strategy', { strategy: 'llm' }), /缺少对局标识/)
+  assert.deepEqual(await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'classic' }), { ok: true, memoryStrategy: 'classic' })
+  assert.equal(host.gameDataMap.get(GAME).memoryStrategy, 'classic')
+})
+
+test('LLM 逻辑召回：全部纪要候选、只召回选中纪要且不注入大总结；空清单成功、失败回退经典', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2, historyRounds: 3 } })
+  host.addTurn('第二轮正文：茶馆见闻。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '第一条概览' }), fields(2, { summary: '第二条概览' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文：新线索。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute(completeSubmission([fields(3, { summary: '第三条概览' })], {
+      big_summary: '阶段总结一：前两条已归纳。',
+      important_characters: characters(),
+    }))
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: '已提交' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual((await callHost(host, 'read', { gameId: GAME })).hiddenRowIds, ['AM0001', 'AM0002'])
+  assert.deepEqual(await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' }), { ok: true, memoryStrategy: 'llm' })
+
+  const recallCalls = []
+  host.setRunTask(async input => {
+    recallCalls.push(input)
+    return { text: '<recall>AM0001(茶馆旧事), AM0003(第三条线索)</recall>' }
+  })
+  const beforeCalls = host.calls.runTask.length
+  const text = await host.turnSectionDef.text({ gameId: GAME, turn: 4, input: '我想起茶馆的事', storyTurn: 4 })
+  // 32 个分段回调共享一次构建，只调用一次默认模型（不重试、不多次调用）。
+  assert.equal(host.calls.runTask.length, beforeCalls + 1)
+  assert.equal(recallCalls.length, 1)
+  const task = recallCalls[0]
+  assert.equal(task.taskName, 'memory-recall-llm')
+  assert.equal(task.title, 'LLM 逻辑召回')
+  assert.equal(task.turn, 3)
+  assert.equal(typeof task.signal?.aborted, 'boolean')
+  assert.ok(task.prompt.includes('我想起茶馆的事'))
+  assert.ok(task.prompt.includes('AM0001') && task.prompt.includes('AM0002') && task.prompt.includes('AM0003'))
+  assert.ok(task.prompt.includes('第一条概览') && task.prompt.includes('第二条概览') && task.prompt.includes('第三条概览'))
+  assert.ok(!task.prompt.includes(fields(1).chronicle_text))
+
+  // 已归纳的 AM0001 仍可被 LLM 召回，未被选中的 AM0002 不注入；LLM 策略不注入大总结。
+  assert.ok(text.includes('第一条概览'))
+  assert.ok(text.includes('第三条概览'))
+  assert.ok(!text.includes('第二条概览'))
+  assert.ok(!text.includes('<大总结>') && !text.includes('阶段总结一：前两条已归纳。'))
+  assert.ok(text.includes('# 全局数据表'))
+  let receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 4 && entry.storyTurn === 4)
+  assert.equal(receipt.requestedStrategy, 'llm')
+  assert.equal(receipt.strategy, 'llm')
+  assert.equal(receipt.strategyLabel, 'LLM 逻辑召回')
+  assert.equal(receipt.fallback, undefined)
+  assert.equal(receipt.llmRecall.status, 'ok')
+  assert.equal(receipt.llmRecall.candidateCount, 3)
+  assert.ok(receipt.llmRecall.catalogChars > 0)
+  assert.equal(typeof receipt.llmRecall.elapsedMs, 'number')
+  assert.deepEqual(receipt.llmRecall.selected, [
+    { code: 'AM0001', reason: '茶馆旧事' },
+    { code: 'AM0003', reason: '第三条线索' },
+  ])
+  assert.deepEqual(receipt.sources.chronicle, { total: 3, injected: 2, excludedConsolidated: 0 })
+  assert.deepEqual(receipt.sources.bigSummaries, { total: 1, injected: 0 })
+  assert.equal(receipt.omissions.policy.excludedBigSummaries, 1)
+
+  // 合法空清单成功：不注入纪要，但其它经典来源照常。
+  host.setRunTask(async () => ({ text: '<recall></recall>' }))
+  const emptyText = await host.turnSectionDef.text({ gameId: GAME, turn: 5, input: '随便聊聊', storyTurn: 5 })
+  assert.ok(emptyText.includes('# 全局数据表'))
+  assert.ok(!emptyText.includes('第一条概览') && !emptyText.includes('第三条概览'))
+  assert.ok(!emptyText.includes('<记忆回溯>') && !emptyText.includes('<大总结>'))
+  receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 5 && entry.storyTurn === 5)
+  assert.equal(receipt.strategy, 'llm')
+  assert.equal(receipt.llmRecall.status, 'ok')
+  assert.deepEqual(receipt.llmRecall.selected, [])
+  assert.equal(receipt.sources.chronicle.injected, 0)
+
+  // 输出缺标签回退经典完整注入（含大总结与未归纳纪要）。
+  host.setRunTask(async () => ({ text: '没有召回标签' }))
+  const fallbackText = await host.turnSectionDef.text({ gameId: GAME, turn: 6, input: '旧事', storyTurn: 6 })
+  assert.ok(fallbackText.includes('<大总结>') && fallbackText.includes('阶段总结一：前两条已归纳。'))
+  assert.ok(fallbackText.includes('第三条概览'))
+  assert.ok(!fallbackText.includes('第一条概览'))
+  receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 6 && entry.storyTurn === 6)
+  assert.equal(receipt.requestedStrategy, 'llm')
+  assert.equal(receipt.strategy, 'classic')
+  assert.equal(receipt.strategyLabel, '经典表格记忆')
+  assert.deepEqual(receipt.fallback, { from: 'llm', to: 'classic', reason: 'missing_recall_tag' })
+  assert.equal(receipt.llmRecall.status, 'failed')
+  assert.equal(receipt.llmRecall.reason, 'missing_recall_tag')
+  assert.equal(receipt.sources.bigSummaries.injected, 1)
+
+  // 模型调用抛错回退经典；已取消的信号不调用模型也回退经典。
+  host.setRunTask(async () => { throw new Error('模拟模型故障') })
+  const errorText = await host.turnSectionDef.text({ gameId: GAME, turn: 7, input: '旧事二', storyTurn: 7 })
+  assert.ok(errorText.includes('<大总结>'))
+  receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 7 && entry.storyTurn === 7)
+  assert.equal(receipt.fallback.reason, 'model_call_failed')
+  assert.equal(receipt.llmRecall.status, 'failed')
+
+  host.setRunTask(async () => ({ text: '<recall>AM0003(不该调用)</recall>' }))
+  const beforeAbort = host.calls.runTask.length
+  const abortedText = await host.turnSectionDef.text({ gameId: GAME, turn: 8, input: '取消', storyTurn: 8, signal: AbortSignal.abort() })
+  assert.equal(host.calls.runTask.length, beforeAbort)
+  assert.ok(abortedText.includes('<大总结>'))
+  receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 8 && entry.storyTurn === 8)
+  assert.equal(receipt.fallback.reason, 'aborted')
 })

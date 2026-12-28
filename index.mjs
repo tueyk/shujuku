@@ -69,6 +69,7 @@ export function apply(ctx) {
   registerGatedHandle('update-config', async args => service.readUpdateConfig(args?.gameId))
   registerGatedHandle('set-update-settings', async args => service.setUpdateSettings(args?.patch))
   registerGatedHandle('set-manual-tables', async args => service.setManualSelectedTables(args?.gameId, args?.sheetKeys))
+  registerGatedHandle('set-memory-strategy', async args => service.setMemoryStrategy(args?.gameId, args?.strategy))
   registerGatedHandle('locks', async args => service.readGameLocks(args?.gameId))
   registerGatedHandle('set-lock', async args => service.setGameLock(args?.gameId, args))
   registerGatedHandle('save-locks', async args => service.setGameLocks(args?.gameId, args?.locks))
@@ -100,6 +101,7 @@ export function apply(ctx) {
             input: args?.input,
             turn: args?.turn,
             storyTurn: args?.storyTurn,
+            signal: args?.signal,
           }),
         })
       } catch (error) {
