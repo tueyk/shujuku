@@ -4857,6 +4857,43 @@ test('LLM 策略在纪要表未启用时跳过模型调用，其它来源照常�
   assert.equal(receipt.sources.bigSummaries.injected, 0)
 })
 
+test('LLM 策略在模板读取失败时保守跳过召回、不调用模型，其它来源按默认模板兜底', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '旧事概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' })
+  const originalReadPluginData = host.tavern.readPluginData
+  host.tavern.readPluginData = async () => { throw new Error('模拟模板读取失败') }
+  const before = host.calls.runTask.length
+  let recallCalled = false
+  host.setRunTask(async () => {
+    recallCalled = true
+    return { text: '<recall>AM0001(不该调用)</recall>' }
+  })
+  let text = ''
+  try {
+    text = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '模板失败', storyTurn: 3 })
+  } finally {
+    host.tavern.readPluginData = originalReadPluginData
+  }
+  assert.equal(host.calls.runTask.length, before)
+  assert.equal(recallCalled, false)
+  assert.ok(!text.includes('旧事概要'))
+  assert.ok(!text.includes('<记忆回溯>'))
+  assert.ok(text.includes('# 主角信息表'))
+  const receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.storyTurn === 3)
+  assert.equal(receipt.requestedStrategy, 'llm')
+  assert.equal(receipt.strategy, 'llm')
+  assert.equal(receipt.fallback, undefined)
+  assert.equal(receipt.llmRecall.status, 'ok')
+  assert.equal(receipt.llmRecall.reason, 'template_read_failed')
+  assert.deepEqual(receipt.llmRecall.selected, [])
+  assert.equal(receipt.llmRecall.candidateCount, 0)
+  assert.equal(receipt.sources.chronicle.injected, 0)
+  assert.equal(receipt.sources.bigSummaries.injected, 0)
+})
+
 test('LLM 召回与压缩接管互斥：关闭本局开关立即中止在途调用且不注入，重开后恢复', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')

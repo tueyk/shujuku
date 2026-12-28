@@ -292,13 +292,17 @@ window.__ModuleLoader__.load({
           : (llm.status === 'ok'
               ? (llm.reason === 'empty_catalog'
                   ? '无（没有纪要）'
-                  : (llm.reason === 'chronicle_disabled' ? '无（纪要表未启用）' : '无（合法空清单）'))
+                  : (llm.reason === 'chronicle_disabled'
+                      ? '无（纪要表未启用）'
+                      : (llm.reason === 'template_read_failed' ? '无（模板读取失败）' : '无（合法空清单）')))
               : '无')
         const fallbackReason = entry?.fallback?.reason
           ? (LLM_FALLBACK_REASON_LABELS[entry.fallback.reason] || entry.fallback.reason)
           : ''
         const recallStatus = llm.status === 'ok'
-          ? (llm.reason === 'chronicle_disabled' ? '已跳过（纪要表未启用）' : '成功')
+          ? (llm.reason === 'chronicle_disabled'
+              ? '已跳过（纪要表未启用）'
+              : (llm.reason === 'template_read_failed' ? '已跳过（模板读取失败）' : '成功'))
           : '失败'
         lines.push(`LLM 召回：${recallStatus}；候选 ${llm.candidateCount ?? 0} 条 / 目录 ${llm.catalogChars ?? 0} 字；耗时 ${llm.elapsedMs ?? 0} ms；选中：${selected}${fallbackReason ? `；回退经典：${fallbackReason}` : ''}`)
       }
