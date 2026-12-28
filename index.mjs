@@ -16,6 +16,14 @@ export function apply(ctx) {
 
   const service = createChronicleService(tavern)
 
+  if (tavern.capabilities?.compactionPolicy === 1 && typeof tavern.compactionPolicy === 'function') {
+    try {
+      tavern.compactionPolicy({ resolve: args => service.resolveCompactionPolicy(args?.gameId) })
+    } catch (error) {
+      warn('注册上下文压缩策略失败:', error?.message || error)
+    }
+  }
+
   const registerHandle = (route, handler) => {
     if (typeof tavern.handle !== 'function') return
     try {
@@ -26,7 +34,7 @@ export function apply(ctx) {
   }
 
   const registerGatedHandle = (route, handler) => registerHandle(route, async args => {
-    const status = await service.readHostStatus()
+    const status = await service.readHostStatus(args?.gameId)
     if (!status.allowed) {
       const error = new Error(status.reason)
       error.code = 'SHUJUKU_HOST_GATE'
@@ -36,7 +44,11 @@ export function apply(ctx) {
   })
 
   // 门控状态本身不加门控，面板据此决定是否显示被阻塞提示。
-  registerHandle('host-status', async () => service.readHostStatus())
+  registerHandle('host-status', async args => service.readHostStatus(args?.gameId))
+  // 总开关与单局开关是设置项：未运行/总开关关闭时仍要能读取与修改，因此不加运行门控。
+  registerHandle('compaction-settings', async args => service.readCompactionSettings(args?.gameId))
+  registerHandle('set-compaction-master', async args => service.setCompactionMaster(args?.enabled, args?.gameId))
+  registerHandle('set-game-compaction', async args => service.setGameCompactionEnabled(args?.gameId, args?.enabled))
   registerGatedHandle('read', async args => service.readView(args?.gameId))
   registerGatedHandle('summarize', async args => service.summarize(args?.gameId))
   registerGatedHandle('classic-backfill', async args => service.backfillClassicMemory(args?.gameId))
@@ -56,8 +68,8 @@ export function apply(ctx) {
   registerGatedHandle('restore-tables', async args => service.restoreTablesState(args?.gameId, args?.exported))
   registerGatedHandle('settings', async args => service.readSettings(args?.gameId))
   registerGatedHandle('set-auto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
-  registerGatedHandle('classic-settings', async () => service.readClassicSettings())
-  registerGatedHandle('set-classic-settings', async args => service.setClassicSettings(args?.patch))
+  registerGatedHandle('classic-settings', async args => service.readClassicSettings(args?.gameId))
+  registerGatedHandle('set-classic-settings', async args => service.setClassicSettings(args?.patch, args?.gameId))
   registerGatedHandle('injection-settings', async args => service.readInjectionSettings(args?.gameId))
   registerGatedHandle('set-injection', async args => service.setInjectionEnabled(args?.gameId, args?.table, args?.enabled))
   registerGatedHandle('templates', async args => service.readTemplates(args?.gameId))

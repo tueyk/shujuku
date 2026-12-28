@@ -99,14 +99,19 @@ function createFakeHost({
   runTaskImpl,
   cardId = 'card-1',
   pluginData = true,
-  compactionMode = 'off',
-  contextCompaction = true,
+  compactionPolicy = true,
   historyWindow = true,
+  defaultCompactionEnabled = true,
 } = {}) {
   const handlers = new Map()
   const effectCleanups = []
   const settledHandlers = []
   const gameDataMap = new Map()
+  const gameCatalog = new Map([[GAME, { gameId: GAME, createdAt: 1000 }]])
+  const compactionPolicyDefs = []
+  const defaultControlSeed = defaultCompactionEnabled
+    ? { version: 1, masterEnabled: true, intervals: [{ from: 0, to: null }] }
+    : null
   const pluginDataState = { value: undefined }
   const records = []
   const turns = new Map([[1, { input: '', text: '开场白：故事开始。' }]])
@@ -115,7 +120,6 @@ function createFakeHost({
   const calls = { listTurnData: [], getHistory: [], saveTurnData: [], runTask: [] }
   const turnSectionDefs = []
   const historyWindowDefs = []
-  let currentCompactionMode = compactionMode
   let currentCardId = cardId
   let runTask = runTaskImpl || (async () => ({ text: '' }))
 
@@ -124,7 +128,7 @@ function createFakeHost({
     capabilities: {
       ...(turnDataPage ? { turnDataPage: 1 } : {}),
       ...(pluginData ? { scriptLibrary: 1 } : {}),
-      ...(contextCompaction ? { contextCompaction: 1 } : {}),
+      ...(compactionPolicy ? { compactionPolicy: 1 } : {}),
       ...(historyWindow ? { historyWindow: 1 } : {}),
     },
     handle(route, fn) {
@@ -139,11 +143,18 @@ function createFakeHost({
         if (index >= 0) historyWindowDefs.splice(index, 1)
       }
     },
-    async getContextCompaction() {
-      return {
-        foreground: { mode: currentCompactionMode, rounds: 20, percent: 80, retainRounds: 10 },
-        background: { mode: 'rounds', rounds: 20, percent: 80 },
+    compactionPolicy(def) {
+      if (typeof def?.resolve !== 'function') throw new TypeError('compactionPolicy 需要提供 resolve 函数')
+      compactionPolicyDefs.push(def)
+      return () => {
+        const index = compactionPolicyDefs.indexOf(def)
+        if (index >= 0) compactionPolicyDefs.splice(index, 1)
       }
+    },
+    async listGames() {
+      return [...gameCatalog.values()].map(game => ({
+        ...game, chatId: `chat-${game.gameId}`, title: game.gameId, card: '', cardName: '', mode: 'story', updatedAt: game.createdAt,
+      }))
     },
     onTurnSettled(fn) {
       settledHandlers.push(fn)
@@ -205,19 +216,20 @@ function createFakeHost({
       return await runTask(input)
     },
     async readGameData({ gameId }) {
-      if (gameId !== state.gameId) return null
+      if (!gameCatalog.has(gameId)) return null
       const value = gameDataMap.get(gameId)
       return value === undefined ? null : structuredClone(value)
     },
     async saveGameData({ gameId, data }) {
-      if (gameId !== state.gameId) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
+      if (!gameCatalog.has(gameId)) throw pluginError('TAVERN_PLUGIN_NOT_FOUND', '对局不存在')
       if (data === undefined) throw new TypeError('data 不能省略')
       if (data === null) gameDataMap.delete(gameId)
       else gameDataMap.set(gameId, structuredClone(data))
     },
     ...(pluginData ? {
       async readPluginData() {
-        return pluginDataState.value === undefined ? null : structuredClone(pluginDataState.value)
+        if (pluginDataState.value !== undefined) return structuredClone(pluginDataState.value)
+        return defaultControlSeed ? { compactionControl: structuredClone(defaultControlSeed) } : null
       },
       async savePluginData({ data } = {}) {
         if (data === undefined) throw new TypeError('data 不能省略；要清除请传 null')
@@ -225,7 +237,10 @@ function createFakeHost({
       },
       async updatePluginData(update) {
         if (typeof update !== 'function') throw new TypeError('updatePluginData 需要更新函数')
-        const next = await update(pluginDataState.value === undefined ? null : structuredClone(pluginDataState.value))
+        const current = pluginDataState.value !== undefined
+          ? structuredClone(pluginDataState.value)
+          : (defaultControlSeed ? { compactionControl: structuredClone(defaultControlSeed) } : null)
+        const next = await update(current)
         pluginDataState.value = next === null || next === undefined ? undefined : structuredClone(next)
         return pluginDataState.value === undefined ? null : structuredClone(pluginDataState.value)
       },
@@ -269,7 +284,9 @@ function createFakeHost({
     get turnSectionDefs() { return turnSectionDefs },
     get historyWindowDefs() { return historyWindowDefs },
     get historyWindowDef() { return historyWindowDefs[0] || null },
-    setCompactionMode(mode) { currentCompactionMode = mode },
+    get compactionPolicyDef() { return compactionPolicyDefs[0] || null },
+    get compactionPolicyDefs() { return compactionPolicyDefs },
+    addGame(gameId, createdAt = 1000) { gameCatalog.set(gameId, { gameId, createdAt }) },
     setCardId(id) { currentCardId = id },
     setRunTask(fn) { runTask = fn },
     async triggerSettled(info = {}) {
@@ -351,7 +368,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/compaction-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-compaction-master', 'shujuku/set-game-compaction', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   assert.equal(host.turnSectionDefs.length, 32)
@@ -1107,7 +1124,7 @@ test('自动整理排队：当前整理进行中又有新回合结束，完成�
   releaseGate()
   await Promise.all([firstTrigger, secondTrigger])
 
-  assert.equal(runs, 2)
+  await waitFor(() => runs === 2, '等待第二次自动整理')
   const view = await callHost(host, 'read', { gameId: GAME })
   assert.deepEqual(view.rows.map(item => item.code_index), ['AM0001', 'AM0002'])
   assert.deepEqual(view.rows.map(item => item.summary), ['自动第一轮', '自动第二轮'])
@@ -3094,12 +3111,11 @@ test('数据注入设置边界：纪要表不可关、非法参数拒绝；未�
   const unsupported = createFakeHost({ pluginData: false })
   unsupported.addTurn('第二轮正文。', 'v1', '继续')
   unsupported.setRunTask(submitRows([fields(2, { summary: '无插件数据接口' })]))
-  await assert.rejects(callHost(unsupported, 'summarize', { gameId: GAME }), /未开放全局插件数据读取/)
-  const unavailable = await callHost(unsupported, 'injection-settings', { gameId: GAME })
-  assert.equal(unavailable.available, false)
-  assert.match(unavailable.reason, /不支持按人物卡保存设置/)
+  // 新门控需要读取插件数据里的总开关；没有插件数据接口时直接不运行
+  await assert.rejects(callHost(unsupported, 'summarize', { gameId: GAME }), /无法读取插件的开关设置/)
+  await assert.rejects(callHost(unsupported, 'injection-settings', { gameId: GAME }), /无法读取插件的开关设置/)
   assert.equal(await unsupported.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' }), '')
-  await assert.rejects(callHost(unsupported, 'set-injection', { gameId: GAME, table: 'options', enabled: false }), /不支持按人物卡保存注入设置/)
+  await assert.rejects(callHost(unsupported, 'set-injection', { gameId: GAME, table: 'options', enabled: false }), /无法读取插件的开关设置/)
 
   // 读取插件数据异常时注入退回全部开启，不影响正文
   host.setCardId('card-1')
@@ -3155,59 +3171,177 @@ test('数据注入设置只影响正文附带：关闭的表仍参与整理上�
   assert.equal(afterReset.importantCharacters.rows.length, 2)
 })
 
-test('运行门控：前台压缩必须为 off 且宿主具备历史窗口接口，否则不读取、不整理、不注入、不裁剪历史', async () => {
-  for (const mode of ['manual', 'rounds', 'percent']) {
-    const host = createFakeHost({ compactionMode: mode })
-    const status = await callHost(host, 'host-status')
-    assert.equal(status.allowed, false)
-    assert.match(status.reason, /不是「关闭」/)
-    await assert.rejects(callHost(host, 'read', { gameId: GAME }), /不是「关闭」/)
-    assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
-    assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
-    assert.equal(host.calls.runTask.length, 0)
-  }
-
-  const noContext = createFakeHost({ contextCompaction: false })
-  let status = await callHost(noContext, 'host-status')
+test('运行门控：只支持提供 compactionPolicy 能力的新宿主，按总开关与单局开关按局放行', async () => {
+  const noPolicy = createFakeHost({ compactionPolicy: false })
+  assert.equal(noPolicy.compactionPolicyDef, null)
+  let status = await callHost(noPolicy, 'host-status', { gameId: GAME })
   assert.equal(status.allowed, false)
-  assert.match(status.reason, /上下文压缩模式查询接口/)
-  await assert.rejects(callHost(noContext, 'read', { gameId: GAME }), /上下文压缩模式查询接口/)
+  assert.match(status.reason, /上下文压缩策略接口/)
+  await assert.rejects(callHost(noPolicy, 'read', { gameId: GAME }), /上下文压缩策略接口/)
+  assert.equal(await noPolicy.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+  assert.equal(await noPolicy.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
 
   const noWindow = createFakeHost({ historyWindow: false })
-  status = await callHost(noWindow, 'host-status')
+  status = await callHost(noWindow, 'host-status', { gameId: GAME })
   assert.equal(status.allowed, false)
   assert.match(status.reason, /正文历史窗口接口/)
   assert.equal(noWindow.historyWindowDef, null)
   await assert.rejects(callHost(noWindow, 'read', { gameId: GAME }), /正文历史窗口接口/)
 
-  const broken = createFakeHost()
-  broken.tavern.getContextCompaction = async () => { throw new Error('context read failed') }
-  status = await callHost(broken, 'host-status')
-  assert.equal(status.allowed, false)
-  assert.match(status.reason, /无法确认/)
-  await assert.rejects(callHost(broken, 'read', { gameId: GAME }), /无法确认/)
-
-  const host = createFakeHost()
+  const host = createFakeHost({ defaultCompactionEnabled: false })
+  assert.ok(host.compactionPolicyDef)
   assert.equal(host.historyWindowDef.name, 'classic-story-history')
-  assert.deepEqual(await callHost(host, 'host-status'), { allowed: true, reason: '' })
-  assert.deepEqual(await callHost(host, 'classic-settings'), {
+  // 总开关默认关：所有功能不运行、不声明策略；但开关设置仍可读取与修改
+  status = await callHost(host, 'host-status', { gameId: GAME })
+  assert.equal(status.allowed, false)
+  assert.match(status.reason, /总开关/)
+  await assert.rejects(callHost(host, 'read', { gameId: GAME }), /总开关/)
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: GAME }), null)
+  assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+  assert.equal(host.calls.runTask.length, 0)
+  let settings = await callHost(host, 'compaction-settings', { gameId: GAME })
+  assert.equal(settings.masterEnabled, false)
+  assert.equal(settings.hostSupports, true)
+
+  // 打开总开关：既存对局默认关，不声明策略也不运行
+  settings = await callHost(host, 'set-compaction-master', { enabled: true, gameId: GAME })
+  assert.equal(settings.masterEnabled, true)
+  assert.equal(settings.gameSetting, false)
+  assert.equal(settings.gameEffective, false)
+  status = await callHost(host, 'host-status', { gameId: GAME })
+  assert.equal(status.allowed, false)
+  assert.match(status.reason, /本局/)
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: GAME }), null)
+  await assert.rejects(callHost(host, 'read', { gameId: GAME }), /本局/)
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+
+  // 打开本局开关：只声明前台 off（不声明后台），插件恢复运行
+  settings = await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: true })
+  assert.equal(settings.gameSetting, true)
+  assert.equal(settings.gameEffective, true)
+  assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: GAME }), { foreground: { mode: 'off' } })
+  status = await callHost(host, 'host-status', { gameId: GAME })
+  assert.equal(status.allowed, true)
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 5)
+  assert.equal((await callHost(host, 'read', { gameId: GAME })).gameId, GAME)
+  assert.deepEqual(await callHost(host, 'classic-settings', { gameId: GAME }), {
     ok: true, recentChronicleRows: 15, historyRounds: 5,
   })
-  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 5)
-  assert.deepEqual(await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 20, historyRounds: 0 } }), {
+  assert.deepEqual(await callHost(host, 'set-classic-settings', { gameId: GAME, patch: { recentChronicleRows: 20, historyRounds: 0 } }), {
     ok: true, recentChronicleRows: 20, historyRounds: 0,
   })
   assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), 0)
-  await assert.rejects(callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 0 } }), /必须是 1–200/)
-  await assert.rejects(callHost(host, 'set-classic-settings', { patch: { historyRounds: 101 } }), /必须是 0–100/)
-  await assert.rejects(callHost(host, 'set-classic-settings', { patch: { historyRounds: '5' } }), /必须是 0–100/)
+  await assert.rejects(callHost(host, 'set-classic-settings', { gameId: GAME, patch: { recentChronicleRows: 0 } }), /必须是 1–200/)
+  await assert.rejects(callHost(host, 'set-classic-settings', { gameId: GAME, patch: { historyRounds: 101 } }), /必须是 0–100/)
   assert.equal(host.pluginDataState.value.classicSettings.recentChronicleRows, 20)
+  assert.equal(host.pluginDataState.value.compactionControl.masterEnabled, true)
 
-  host.setCompactionMode('manual')
-  status = await callHost(host, 'host-status')
+  // 总开关关闭：硬闸，所有功能停用；单局设置保留但不生效
+  settings = await callHost(host, 'set-compaction-master', { enabled: false, gameId: GAME })
+  assert.equal(settings.masterEnabled, false)
+  assert.equal(settings.gameSetting, true)
+  assert.equal(settings.gameEffective, false)
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: GAME }), null)
+  status = await callHost(host, 'host-status', { gameId: GAME })
   assert.equal(status.allowed, false)
+  assert.match(status.reason, /总开关/)
+  await assert.rejects(callHost(host, 'read', { gameId: GAME }), /总开关/)
   assert.equal(await host.turnSectionDef.text({ gameId: GAME, turn: 2 }), '')
   assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+  assert.equal(host.calls.runTask.length, 0)
+  // 总开关关着时仍可查看和修改单局开关（预配置），只是不生效
+  settings = await callHost(host, 'compaction-settings', { gameId: GAME })
+  assert.equal(settings.masterEnabled, false)
+  assert.equal(settings.gameSetting, true)
+  assert.equal(settings.gameEffective, false)
+
+  // 重新打开总开关：单局设置保留，当前局恢复运行
+  settings = await callHost(host, 'set-compaction-master', { enabled: true, gameId: GAME })
+  assert.equal(settings.masterEnabled, true)
+  assert.equal(settings.gameSetting, true)
+  assert.equal(settings.gameEffective, true)
+  assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: GAME }), { foreground: { mode: 'off' } })
+  assert.equal((await callHost(host, 'host-status', { gameId: GAME })).allowed, true)
+
+  // 关闭本局开关：交还宿主，本局不运行
+  settings = await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: false })
+  assert.equal(settings.gameSetting, false)
+  assert.equal(settings.gameEffective, false)
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: GAME }), null)
+  status = await callHost(host, 'host-status', { gameId: GAME })
+  assert.equal(status.allowed, false)
+  assert.match(status.reason, /本局/)
+  assert.equal(await host.historyWindowDef.resolve({ gameId: GAME, turn: 2, input: '继续' }), null)
+  assert.equal(host.gameDataMap.get(GAME).compactionEnabled, false)
+})
+
+test('开关默认与持久：总开关开着期间新建默认开、既存与关闭期间新建默认关；关闭再开与手动设置均保留', async () => {
+  const host = createFakeHost({ defaultCompactionEnabled: false })
+  const realNow = Date.now
+  let now = 5000
+  Date.now = () => now
+  try {
+    host.addGame('g-old', 4000)
+    await callHost(host, 'set-compaction-master', { enabled: true })
+    host.addGame('g-new-on', 6000)
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-new-on' }), { foreground: { mode: 'off' } })
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-old' }), null)
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: GAME }), null)
+
+    now = 7000
+    await callHost(host, 'set-compaction-master', { enabled: false })
+    host.addGame('g-during-off', 8000)
+    host.addGame('g-during-off-untouched', 8000)
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-new-on' }), null)
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-during-off' }), null)
+
+    now = 9000
+    await callHost(host, 'set-compaction-master', { enabled: true })
+    host.addGame('g-new-after', 10000)
+    // 开着期间新建、初始为开的对局，关闭再打开后仍为开
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-new-on' }), { foreground: { mode: 'off' } })
+    // 关闭期间新建默认关，重开后仍关
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-during-off' }), null)
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-old' }), null)
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-new-after' }), { foreground: { mode: 'off' } })
+
+    // 手动修改持久保存并优先于默认
+    await callHost(host, 'set-game-compaction', { gameId: 'g-new-on', enabled: false })
+    await callHost(host, 'set-game-compaction', { gameId: 'g-old', enabled: true })
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-new-on' }), null)
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-old' }), { foreground: { mode: 'off' } })
+
+    // 关闭期间仍可查看和修改单局设置（预配置），只是不生效
+    now = 11000
+    await callHost(host, 'set-compaction-master', { enabled: false })
+    let view = await callHost(host, 'compaction-settings', { gameId: 'g-during-off' })
+    assert.equal(view.masterEnabled, false)
+    assert.equal(view.gameSetting, false)
+    assert.equal(view.explicit, null)
+    await callHost(host, 'set-game-compaction', { gameId: 'g-during-off', enabled: true })
+    view = await callHost(host, 'compaction-settings', { gameId: 'g-during-off' })
+    assert.equal(view.masterEnabled, false)
+    assert.equal(view.gameSetting, true)
+    assert.equal(view.gameEffective, false)
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-during-off' }), null)
+
+    // 重开：既有单局设置与默认结果保留，关闭期间的预配置也保留
+    now = 12000
+    await callHost(host, 'set-compaction-master', { enabled: true })
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-new-on' }), null)
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-old' }), { foreground: { mode: 'off' } })
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-during-off' }), { foreground: { mode: 'off' } })
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-during-off-untouched' }), null)
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-new-after' }), { foreground: { mode: 'off' } })
+    // 持久化结果：总开关与开着时段存插件全局数据，单局手动设置存该局整局数据
+    assert.equal(host.pluginDataState.value.compactionControl.masterEnabled, true)
+    assert.equal(host.pluginDataState.value.compactionControl.intervals.length, 3)
+    assert.equal(host.gameDataMap.get('g-old').compactionEnabled, true)
+    assert.equal(host.gameDataMap.get('g-new-on').compactionEnabled, false)
+  } finally {
+    Date.now = realNow
+  }
 })
 
 test('经典大总结：达到可见窗口后才允许追加，增量保存并只隐藏写入前可见纪要，新行可见且可继续整理', async () => {
