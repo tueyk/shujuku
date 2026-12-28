@@ -70,6 +70,27 @@ test('LLM 召回解析：严格接受 AM编码(理由) 列表，拒绝重复、�
   assert.deepEqual(parseRecallResponse({ text: '<recall>不要选择 AM0001（理由）</recall>', rows }), { ok: false, reason: 'invalid_recall_item' })
 })
 
+test('LLM 召回解析：理由内的中英文逗号不切分条目，只按括号外的逗号分隔', () => {
+  const recallRows = [...rows, { code_index: 'AM0003' }]
+  const actualOutput = '<recall>AM0002(卫兵告知镇上规矩与桥南告示，关联法师登记与公会的门路), AM0003(桥北街市同米拉谈话，游离魔力话题的直接延续)</recall>'
+  assert.deepEqual(parseRecallResponse({ text: actualOutput, rows: recallRows }), {
+    ok: true,
+    selected: [
+      { code: 'AM0002', reason: '卫兵告知镇上规矩与桥南告示，关联法师登记与公会的门路' },
+      { code: 'AM0003', reason: '桥北街市同米拉谈话，游离魔力话题的直接延续' },
+    ],
+  })
+  assert.deepEqual(parseRecallResponse({ text: '<recall>AM0001(一,二)，AM0002（三）</recall>', rows }), {
+    ok: true,
+    selected: [
+      { code: 'AM0001', reason: '一,二' },
+      { code: 'AM0002', reason: '三' },
+    ],
+  })
+  assert.deepEqual(parseRecallResponse({ text: '<recall>AM0001(一，二, AM0002(三)</recall>', rows }), { ok: false, reason: 'invalid_recall_item' })
+  assert.deepEqual(parseRecallResponse({ text: '<recall>AM0001(一，二）</recall>', rows }), { ok: true, selected: [{ code: 'AM0001', reason: '一，二' }] })
+})
+
 test('LLM 召回解析：只允许一个完整闭合标签；空清单成功；标签外文字/多块/嵌套均失败', () => {
   assert.deepEqual(parseRecallResponse({ text: '<recall></recall>', rows }), { ok: true, selected: [] })
   assert.deepEqual(parseRecallResponse({ text: '  <RECALL>  \n </RECALL>  ', rows }), { ok: true, selected: [] })
