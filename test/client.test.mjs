@@ -18,7 +18,7 @@ test('client.js 注册纪要约面板，入口导出与宿主约束一致', asyn
   assert.ok(source.includes('将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录'))
   assert.ok(source.includes('确定删除这条纪要吗'))
   assert.ok(source.includes("call(ui, 'delete', { gameId, codeIndex })"))
-  assert.ok(source.includes('每轮自动整理'))
+  assert.ok(source.includes('自动整理：已开启') && source.includes('自动整理：已关闭'))
   assert.ok(source.includes("callRead('settings', { gameId })"))
   assert.ok(source.includes('TRANSIENT_READ_RETRY_DELAYS'))
   assert.ok(source.includes("call(ui, 'set-auto', { gameId, enabled: next })"))

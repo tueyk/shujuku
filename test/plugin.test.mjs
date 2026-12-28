@@ -3037,7 +3037,7 @@ test('数据注入设置：默认全开，按人物卡保存并在同卡切换�
   assert.deepEqual(initial.tables.map(table => [table.key, table.label, table.locked, table.inject]), [
     ['chronicle', '纪要表与大总结', true, true],
     ['globalState', '全局数据表', false, true],
-    ['protagonist', '主角信息表', false, true],
+    ['protagonist', '主角表', false, true],
     ['options', '选项表', false, true],
     ['protagonistSkills', '主角技能表', false, true],
     ['inventory', '背包物品表', false, true],
@@ -3174,6 +3174,57 @@ test('数据注入设置只影响正文附带：关闭的表仍参与整理上�
   const afterReset = await callHost(host, 'read', { gameId: GAME })
   assert.equal(afterReset.protagonist.char_name, '沈砚')
   assert.equal(afterReset.importantCharacters.rows.length, 2)
+})
+
+test('数据注入设置跟随当前模板：增删、改名与自定义表开关同步生效', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：主角在茶馆整理人物志。', 'v1', '记录人物')
+  const template = {
+    version: 1,
+    sheets: [
+      { key: 'relations', name: '人物志', columns: [{ key: 'name', name: '姓名' }], initialRows: [] },
+      { key: 'protagonist', name: '调查员信息' },
+    ],
+    removedBuiltins: ['options', 'inventory', 'importantCharacters'],
+  }
+  assert.equal((await callHost(host, 'save-template-preset', { name: '带人物志', template, activate: true })).ok, true)
+  const listed = await callHost(host, 'templates', { gameId: GAME })
+  let settings = await callHost(host, 'injection-settings', { gameId: GAME })
+  assert.equal(settings.available, true)
+  assert.deepEqual(settings.tables.map(table => table.key), listed.template.sheets.map(sheet => sheet.key))
+  const byKey = new Map(settings.tables.map(table => [table.key, table]))
+  assert.deepEqual(byKey.get('relations'), { key: 'relations', label: '人物志表', locked: false, inject: true })
+  assert.equal(byKey.get('protagonist').label, '调查员信息表')
+  assert.equal(byKey.get('chronicle').locked, true)
+  for (const removed of ['options', 'inventory', 'importantCharacters']) {
+    assert.equal(byKey.has(removed), false, `已删除的 ${removed} 不应再出现在附带清单`)
+  }
+  await assert.rejects(callHost(host, 'set-injection', { gameId: GAME, table: 'options', enabled: false }), /数据表无效/)
+
+  // 自定义表按当前模板出现，也可以单独关闭并保存到按人物卡的偏好。
+  assert.deepEqual(await callHost(host, 'set-injection', { gameId: GAME, table: 'relations', enabled: false }), { ok: true, table: 'relations', inject: false })
+  settings = await callHost(host, 'injection-settings', { gameId: GAME })
+  assert.equal(settings.tables.find(table => table.key === 'relations').inject, false)
+  assert.equal(settings.tables.find(table => table.key === 'protagonist').inject, true)
+  assert.ok(host.pluginDataState.value.injection.cards.some(card => card.cardId === 'card-1' && card.disabled.includes('relations')))
+  assert.deepEqual(await callHost(host, 'set-injection', { gameId: GAME, table: 'relations', enabled: true }), { ok: true, table: 'relations', inject: true })
+
+  // 换到删掉纪要表、没有自定义表的模板后，清单立即随当前模板变化，大总结仍固定附带。
+  await callHost(host, 'save-template-preset', {
+    name: '只有主角',
+    template: { version: 1, sheets: [{ key: 'protagonist', name: '主角' }], removedBuiltins: ['chronicle', 'options', 'inventory', 'importantCharacters'] },
+  })
+  const switched = await callHost(host, 'set-game-template', { gameId: GAME, mode: 'preset', presetName: '只有主角', confirm: true })
+  assert.equal(switched.ok, true)
+  const listedAfter = await callHost(host, 'templates', { gameId: GAME })
+  settings = await callHost(host, 'injection-settings', { gameId: GAME })
+  assert.deepEqual(settings.tables.map(table => table.key), [...listedAfter.template.sheets.map(sheet => sheet.key), 'bigSummaries'])
+  for (const removed of ['chronicle', 'relations', 'options', 'inventory', 'importantCharacters']) {
+    assert.equal(settings.tables.some(table => table.key === removed), false, `新模板不包含 ${removed}`)
+  }
+  assert.deepEqual(settings.tables.find(table => table.key === 'bigSummaries'), { key: 'bigSummaries', label: '大总结', locked: true, inject: true })
+  assert.deepEqual(settings.tables.find(table => table.key === 'protagonist'), { key: 'protagonist', label: '主角表', locked: false, inject: true })
+  await assert.rejects(callHost(host, 'set-injection', { gameId: GAME, table: 'relations', enabled: false }), /数据表无效/)
 })
 
 test('运行门控：只支持提供 compactionPolicy 能力的新宿主，按总开关与单局开关按局放行', async () => {

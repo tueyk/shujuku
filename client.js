@@ -220,12 +220,15 @@ window.__ModuleLoader__.load({
   border-color: color-mix(in srgb, var(--sj-accent) 32%, var(--sj-border));
 }
 .sj-segment:disabled { opacity: 0.48; cursor: not-allowed; }
+.sj-cadence { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--sj-border); }
+.sj-cadence-off { opacity: 0.55; }
 .sj-disclosure { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--sj-border); padding-top: 8px; }
 .sj-disclosure-head {
   appearance: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
   padding: 0; border: 0; background: transparent; color: var(--sj-ink); font: inherit; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer;
 }
 .sj-disclosure-meta { color: var(--sj-muted); font-size: 11px; font-weight: 400; }
+.sj-disclosure-head:disabled { cursor: not-allowed; }
 .sj-scope-status {
   display: flex; flex-direction: column; gap: 4px; padding: 7px 9px; border-radius: 8px;
   border: 1px solid var(--sj-border); background: color-mix(in srgb, currentColor 3%, transparent); font-size: 12px;
@@ -671,6 +674,7 @@ window.__ModuleLoader__.load({
       const templateScopeBadge = gameTemplateMode === 'inherit' ? '跟随全局' : (gameTemplateMode === 'preset' ? '指定预设' : '已覆盖')
       const updatePreset = updatePresetOf(updateDrafts)
       const updatePresetId = updatePreset?.id || 'custom'
+      const cadenceDisabled = updateBusy || !autoLoaded || !autoSummarize || autoBusy
       const filteredLogs = filterLogEntries(logs, logLevel, logQuery)
       const editingTable = editing === '__global__' || editing === '__protagonist__' || editing === '__options__'
         || editing === '__skills__' || editing === '__inventory__' || editing === '__quests__' || editing === '__characters__'
@@ -1225,7 +1229,7 @@ window.__ModuleLoader__.load({
           const enabled = result?.autoSummarize === true
           setAutoSummarize(enabled)
           setNotice(enabled
-            ? '已开启自动整理：每轮正文和结算结束后会自动整理新增剧情。'
+            ? '已开启自动整理：每回合结束会自动检查，有表到期时才整理。'
             : '已关闭自动整理。')
           loadLogs()
         } catch (err) {
@@ -1493,6 +1497,7 @@ window.__ModuleLoader__.load({
         setNotice(`已把当前模板保存为本局覆盖（${result?.template?.sheets?.length ?? 0} 张表）。`)
         await load({ silent: true })
         await loadTemplates()
+        loadInjectionSettings()
         loadLogs()
       })
 
@@ -1505,6 +1510,7 @@ window.__ModuleLoader__.load({
         setTemplateNameDraft('')
         setNotice(`已保存模板预设「${name}」。可在预设列表点「本局使用」生效。`)
         await loadTemplates()
+        loadInjectionSettings()
         loadLogs()
       })
 
@@ -1528,6 +1534,7 @@ window.__ModuleLoader__.load({
         setNotice(`已切换模板：${modeText}${result?.dropped?.length ? `；已移除表：${result.dropped.join('、')}` : ''}。`)
         await load({ silent: true })
         await loadTemplates()
+        loadInjectionSettings()
         loadLogs()
       })
 
@@ -1537,6 +1544,7 @@ window.__ModuleLoader__.load({
         setNotice(`全局默认模板已设为「${name}」，继承全局的对局下次读取时使用它。`)
         await load({ silent: true })
         await loadTemplates()
+        loadInjectionSettings()
       })
 
       const onDeleteTemplatePreset = name => withBusy(setTemplateBusy, async () => {
@@ -1552,6 +1560,7 @@ window.__ModuleLoader__.load({
         setNotice(`已删除模板预设「${name}」。`)
         await load({ silent: true })
         await loadTemplates()
+        loadInjectionSettings()
       })
 
       const startCustomEdit = sheet => {
@@ -1607,7 +1616,7 @@ window.__ModuleLoader__.load({
       })
 
       const onSelectUpdatePreset = preset => {
-        if (updateBusy || !preset) return
+        if (updateBusy || !preset || !autoLoaded || !autoSummarize || autoBusy) return
         setUpdateEditing(true)
         setUpdateDrafts({
           autoUpdateThreshold: String(preset.values.autoUpdateThreshold),
@@ -2144,7 +2153,7 @@ window.__ModuleLoader__.load({
           confirmReset
             ? h('div', { className: 'sj-box sj-confirm' },
                 h('div', null, confirmReset === 'database'
-                  ? '将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、每轮自动整理设置、经典窗口与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
+                  ? '将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、自动整理设置、经典窗口与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
                   : '将清空本局当前剧情线的全部纪要、大总结、隐藏状态和整理进度，之后可重新整理生成。聊天正文、其它对局、其它分支与窗口设置不受影响；清空后旧纪要不可恢复。'),
                 h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
                   h('button', {
@@ -2362,7 +2371,24 @@ window.__ModuleLoader__.load({
         view
           ? h('div', { className: 'sj-inject' },
               h('div', { className: 'sj-inject-title' }, '更新配置'),
-              h('div', { className: 'sj-inject-hint' }, '按新增可见正文楼层自动整理（开场白第 1 楼，用户输入不占号）。常用节奏可直接选择；各表自己的频率与跳过楼层见模板。'),
+              h('label', { className: 'sj-auto', 'data-auto-summarize': '1' },
+                h('input', {
+                  type: 'checkbox', checked: autoSummarize,
+                  'data-auto-summarize-toggle': '1',
+                  disabled: !gameId || !autoLoaded || autoBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
+                  onChange: onToggleAuto,
+                }),
+                h('span', { className: 'sj-auto-text' },
+                  h('span', null, autoSummarize ? '自动整理：已开启' : '自动整理：已关闭'),
+                  h('span', { className: 'sj-auto-hint' }, autoBusy
+                    ? '正在保存设置…'
+                    : autoLoaded
+                      ? (autoSummarize
+                          ? '每回合结束自动检查一次，有表到期时才整理。'
+                          : '不会自动整理，只能手动整理；默认关闭。')
+                      : '尚未读取到设置，可点「刷新」重试。'))),
+              h('div', { className: `sj-cadence${cadenceDisabled ? ' sj-cadence-off' : ''}`, 'data-cadence': '1' },
+              h('div', { className: 'sj-inject-hint' }, '自动整理节奏决定多久真正整理一次、每次带多少楼；各表自己的频率与跳过楼层见模板。'),
               h('div', { className: 'sj-field' },
                 h('span', { className: 'sj-label' }, '自动整理节奏'),
                 h('div', { className: 'sj-segmented', role: 'group', 'aria-label': '自动整理节奏' },
@@ -2370,16 +2396,18 @@ window.__ModuleLoader__.load({
                     key: preset.id, type: 'button',
                     className: `sj-segment${updatePresetId === preset.id ? ' sj-segment-active' : ''}`,
                     'aria-pressed': updatePresetId === preset.id ? 'true' : 'false',
-                    'data-update-preset': preset.id, disabled: updateBusy,
+                    'data-update-preset': preset.id, disabled: cadenceDisabled,
                     onClick: () => onSelectUpdatePreset(preset),
                   }, preset.label))),
-                h('div', { className: 'sj-inject-hint' }, updatePreset
-                  ? updatePreset.description
-                  : '当前为自定义参数，可在下方高级参数中调整。')),
+                h('div', { className: 'sj-inject-hint' }, !autoLoaded
+                  ? '正在读取自动整理设置…'
+                  : !autoSummarize
+                    ? '当前对局的自动整理已关闭，节奏暂不生效；开启后才按这里的设置检查。'
+                    : (updatePreset ? updatePreset.description : '当前为自定义参数，可在下方高级参数中调整。'))),
               h('div', { className: 'sj-disclosure' },
                 h('button', {
                   type: 'button', className: 'sj-disclosure-head', 'aria-expanded': updateAdvancedOpen ? 'true' : 'false',
-                  'data-update-advanced-toggle': '1', onClick: () => setUpdateAdvancedOpen(open => !open),
+                  'data-update-advanced-toggle': '1', disabled: cadenceDisabled, onClick: () => setUpdateAdvancedOpen(open => !open),
                 },
                   h('span', null, '高级参数'),
                   h('span', { className: 'sj-disclosure-meta' }, `${updatePreset ? updatePreset.label : '自定义'} · ${updateAdvancedOpen ? '收起' : '展开'}`)),
@@ -2387,14 +2415,14 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'sj-inject-grid', 'data-update-advanced': '1' },
                       h('label', { className: 'sj-field' },
                         h('span', { className: 'sj-label' }, '自动更新阈值（楼）'),
-                        h('input', { className: 'sj-input', type: 'number', min: 1, max: 1000, step: 1, value: updateDrafts.autoUpdateThreshold, disabled: updateBusy, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, autoUpdateThreshold: event.target.value })) } })),
+                        h('input', { className: 'sj-input', type: 'number', min: 1, max: 1000, step: 1, value: updateDrafts.autoUpdateThreshold, disabled: cadenceDisabled, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, autoUpdateThreshold: event.target.value })) } })),
                       h('label', { className: 'sj-field' },
                         h('span', { className: 'sj-label' }, '更新频率（楼）'),
-                        h('input', { className: 'sj-input', type: 'number', min: 1, max: 1000, step: 1, value: updateDrafts.autoUpdateFrequency, disabled: updateBusy, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, autoUpdateFrequency: event.target.value })) } })),
+                        h('input', { className: 'sj-input', type: 'number', min: 1, max: 1000, step: 1, value: updateDrafts.autoUpdateFrequency, disabled: cadenceDisabled, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, autoUpdateFrequency: event.target.value })) } })),
                       h('label', { className: 'sj-field' },
                         h('span', { className: 'sj-label' }, '批大小（楼）'),
-                        h('input', { className: 'sj-input', type: 'number', min: 1, max: 50, step: 1, value: updateDrafts.updateBatchSize, disabled: updateBusy || manualSelectedTables.length > 0, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, updateBatchSize: event.target.value })) } })))
-                  : null),
+                        h('input', { className: 'sj-input', type: 'number', min: 1, max: 50, step: 1, value: updateDrafts.updateBatchSize, disabled: cadenceDisabled || manualSelectedTables.length > 0, onChange: event => { setUpdateEditing(true); setUpdateDrafts(prev => ({ ...prev, updateBatchSize: event.target.value })) } })))
+                  : null)),
               h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
                 h('button', { type: 'button', className: 'sj-btn sj-btn-small', disabled: updateBusy, onClick: onSaveUpdateSettings }, updateBusy ? '保存中…' : '保存更新配置')),
               h('div', { className: 'sj-inject-hint' }, '手动整理只更新勾选的表（不勾任何表时整理全部表）：'),
@@ -2843,23 +2871,6 @@ window.__ModuleLoader__.load({
                           ...templateColumnsFor('importantCharacters').flatMap(column => fieldView(column.name, column.key, displayCell(column.key, character[column.key]))))))
                       : h('div', { className: 'sj-global-empty' }, characters ? '当前没有记录重要角色。' : '尚未生成重要角色，整理后显示。')))
           : null,
-        ),
-        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'update', role: 'tabpanel', style: { display: activeTab === 'update' ? 'flex' : 'none' } },
-        h('label', { className: 'sj-auto' },
-          h('input', {
-            type: 'checkbox', checked: autoSummarize,
-            disabled: !gameId || !autoLoaded || autoBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
-            onChange: onToggleAuto,
-          }),
-          h('span', { className: 'sj-auto-text' },
-            h('span', null, autoSummarize ? '每轮自动整理：已开启' : '每轮自动整理：已关闭'),
-            h('span', { className: 'sj-auto-hint' }, autoBusy
-              ? '正在保存设置…'
-              : autoLoaded
-                ? (autoSummarize
-                    ? '每轮结束自动整理，开启时会补整理待整理剧情；完成后自动刷新面板，失败不自动重试，可查看调试日志或手动整理。'
-                    : '默认关闭；开启后会补整理待整理剧情，并在每轮结束自动调用后台模型整理新增剧情。')
-                : '尚未读取到设置，可点「刷新」重试。'))),
         ),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'notes', role: 'tabpanel', style: { display: activeTab === 'notes' ? 'flex' : 'none' } },
         loading

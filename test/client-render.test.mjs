@@ -378,15 +378,28 @@ test('client.js Panel：整理、刷新、自动开关、删除确认与重置�
   assert.ok(calls.filter(call => call.route === 'shujuku/read').length > beforeRefresh)
   assert.ok(calls.some(call => call.route === 'shujuku/logs'))
 
-  // 自动整理开关：调用 setAuto 并更新文案
+  // 自动整理关闭时节奏档位置灰不可调；开关位于更新配置顶部、节奏之前。
+  const cadenceOf = () => elementsOf(tree).find(el => el.props?.['data-cadence'] === '1')
+  const cadenceText = () => textOf(cadenceOf())
+  const updatePanelNode = elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'update')
+  const updateNodes = elementsOf(updatePanelNode)
+  assert.ok(updateNodes.findIndex(el => el.props?.['data-auto-summarize'] === '1') < updateNodes.findIndex(el => el.props?.['data-cadence'] === '1'))
+  assert.ok(cadenceOf().props.className.includes('sj-cadence-off'))
+  assert.ok(elementsOf(tree).filter(el => el.props?.['data-update-preset']).every(el => el.props.disabled === true))
+  assert.ok(cadenceText().includes('当前对局的自动整理已关闭，节奏暂不生效'))
+
+  // 自动整理开关：调用 setAuto 并更新文案，开启后节奏档位恢复可用
   const checkbox = elementsOf(tree).find(el => el.type === 'input' && el.props?.type === 'checkbox')
-  assert.ok(checkbox, '应有每轮自动整理复选框')
+  assert.ok(checkbox, '应有自动整理复选框')
   await checkbox.props.onChange()
   await settle()
   assert.ok(calls.some(call => call.route === 'shujuku/set-auto' && call.args.gameId === 'g1' && call.args.enabled === true))
   let text = textOf(tree)
-  assert.ok(text.includes('每轮自动整理：已开启'))
+  assert.ok(text.includes('自动整理：已开启'))
   assert.ok(text.includes('已开启自动整理'))
+  assert.ok(!cadenceOf().props.className.includes('sj-cadence-off'))
+  assert.ok(elementsOf(tree).filter(el => el.props?.['data-update-preset']).every(el => el.props.disabled === false))
+  assert.ok(cadenceText().includes('每新增 1 楼触发自动整理，每次最多交给模型 2 楼。'))
 
   // 删除纪要：先确认按钮再调用 delete，成功后重新读取并提示
   buttonByLabel(tree, '删除').props.onClick()
@@ -1090,7 +1103,7 @@ test('client.js Panel：重置数据库需二次确认，确认调用 reset-data
   const autoIndex = allNodes.findIndex(el => el.props?.className === 'sj-auto')
   assert.ok(confirmIndex >= 0 && confirmIndex < firstCardIndex && confirmIndex < autoIndex, '重置二次确认应紧跟顶部操作区，位于卡片与自动整理设置之前')
     assert.ok(text.includes('将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点）'))
-  assert.ok(text.includes('聊天正文、其它对局、其它分支、每轮自动整理设置、经典窗口与按人物卡的附带设置不受影响'))
+  assert.ok(text.includes('聊天正文、其它对局、其它分支、自动整理设置、经典窗口与按人物卡的附带设置不受影响'))
   await buttonByLabel(tree, '确认重置数据库').props.onClick()
   await settle()
   assert.deepEqual(calls.filter(call => call.route === 'shujuku/reset-database').map(call => call.args), [{ gameId: 'g1' }])
@@ -2082,7 +2095,7 @@ test('client.js Panel 更新配置：节奏预设、折叠高级参数、自定�
       if (route === 'shujuku/compaction-settings') return { ok: true, hostSupports: false }
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
-      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/settings') return { autoSummarize: true }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
       if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
       if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
@@ -2324,7 +2337,14 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
       }
       if (route === 'shujuku/save-template-preset') return { ok: true, name: args.name }
       if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
-      if (route === 'shujuku/injection-settings') return { available: false, tables: [], reason: '测试' }
+      if (route === 'shujuku/injection-settings') {
+        return {
+          available: true,
+          tables: view.template.sheets.map((sheet, index) => ({
+            key: sheet.key, label: `${sheet.name}表`, locked: index === 0, inject: true,
+          })),
+        }
+      }
       throw new Error(`意外的宿主调用：${route}`)
     },
   }
@@ -2422,6 +2442,7 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
 
   // 保存为本局覆盖：提交的是结构化模板，含改名、字段、更新节奏与保留的初始行
+  const injectionCallsBeforeSave = calls.filter(call => call.route === 'shujuku/injection-settings').length
   await buttonByLabel(panel(), '保存为本局覆盖').props.onClick()
   for (let i = 0; i < 4; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -2446,6 +2467,10 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   assert.equal(savedScope.props['data-template-scope'], 'override')
   assert.ok(textOf(savedScope).includes('当前对局：本局单独覆盖'))
   assert.ok(textOf(savedScope).includes('已覆盖'))
+  assert.ok(calls.filter(call => call.route === 'shujuku/injection-settings').length > injectionCallsBeforeSave, '模板保存后应重新读取随正文附带的数据清单')
+  const refreshedInjectionItems = elementsOf(tree).filter(el => el.props?.className === 'sj-inject-item')
+  assert.ok(refreshedInjectionItems.some(el => textOf(el).includes('关系人物表')))
+  assert.ok(!refreshedInjectionItems.some(el => textOf(el).includes('人物志表')))
 
   // 另存为全局预设：带名称提交，不改变当前表单
   elementsOf(panel()).find(el => el.props?.placeholder === '例如：带人物志模板').props.onChange({ target: { value: '我的模板' } })

@@ -88,6 +88,36 @@ test('注入表清单：纪要表锁定，七张表可关闭；非法键、重�
   })
 })
 
+test('注入表清单跟随当前模板：删除的系统表不列出，改名、自定义表与固定大总结按模板显示', () => {
+  const template = {
+    sheets: [
+      { key: 'globalState', builtin: true, name: '世界状态' },
+      { key: 'protagonist', builtin: true, name: '主角' },
+      { key: 'relations', builtin: false, name: '人物志' },
+      { key: 'notes', builtin: false, name: '线索表' },
+    ],
+    removedBuiltins: ['chronicle', 'options', 'inventory', 'protagonistSkills', 'quests', 'importantCharacters'],
+  }
+  const view = injectionSettingsView(['protagonist', 'relations', 'custom_absent'], { template })
+  assert.deepEqual(view.tables.map(table => [table.key, table.label, table.locked, table.inject]), [
+    ['globalState', '世界状态表', false, true],
+    ['protagonist', '主角表', false, false],
+    ['relations', '人物志表', false, false],
+    ['notes', '线索表', false, true],
+    ['bigSummaries', '大总结', true, true],
+  ])
+  const withChronicle = injectionSettingsView([], {
+    template: { sheets: [{ key: 'chronicle', builtin: true, name: '编年史' }, { key: 'options', builtin: true, name: '抉择' }] },
+  })
+  assert.deepEqual(withChronicle.tables.map(table => [table.key, table.label, table.locked]), [
+    ['chronicle', '编年史表与大总结', true],
+    ['options', '抉择表', false],
+  ])
+  assert.deepEqual(normalizeDisabledTables(['protagonist', 'relations', 'chronicle', 'Bad-Key', 'relations'], { allowCustom: true }), ['protagonist', 'relations'])
+  const stored = writeDisabledTablesToPluginData({}, 'card-custom', ['protagonist', 'relations', 'chronicle'])
+  assert.deepEqual(readDisabledTablesFromPluginData(stored, 'card-custom'), ['protagonist', 'relations'])
+})
+
 test('按卡存储：保留其它根字段与其它人物卡，关闭清空时移除该卡条目', () => {
   const original = { theme: 'dark', injection: { cards: [{ cardId: 'card-a', disabled: ['quests'] }] } }
   const next = writeDisabledTablesToPluginData(original, 'card-b', ['protagonist', 'chronicle', 'options'])
@@ -253,4 +283,25 @@ test('超长大总结按安全边界拆成多段，每段不超过宿主 8000 �
   assert.equal((trickyText.match(/乙/g) || []).length, 3000)
   assert.equal((trickyText.match(/\\\|/g) || []).length, 3000)
   assert.equal((trickyText.match(/<br>/g) || []).length, 3000)
+})
+
+test('注入渲染：自定义表可单独关闭，关闭后不附带该表数据，其它表不受影响', () => {
+  const template = {
+    sheets: [
+      { key: 'protagonist', builtin: true, name: '主角', columns: [] },
+      { key: 'relations', builtin: false, name: '人物志', columns: [{ key: 'name', name: '姓名' }, { key: 'note', name: '备注' }] },
+    ],
+  }
+  const snapshotCustom = snapshot({
+    template,
+    customTables: { relations: { rows: [{ name: '周伯', note: '茶馆掌柜' }] } },
+  })
+  const on = buildInjectionBlocks({ snapshot: snapshotCustom }).join('\n\n')
+  assert.ok(on.includes('# 人物志表'))
+  assert.ok(on.includes('周伯'))
+  assert.ok(on.includes('# 主角信息表'))
+  const off = buildInjectionBlocks({ snapshot: snapshotCustom, disabled: ['relations'] }).join('\n\n')
+  assert.ok(!off.includes('人物志表'))
+  assert.ok(!off.includes('周伯'))
+  assert.ok(off.includes('# 主角信息表'))
 })
