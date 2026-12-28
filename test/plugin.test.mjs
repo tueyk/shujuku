@@ -3454,6 +3454,194 @@ test('运行门控：除门控状态与开关接口外，全部业务接口受�
   assert.equal(settings.gameEffective, true)
 })
 
+test('在途整理中止：关闭本局开关立即取消后台任务，不写入结果且运行态清理后可重试', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆会面。', 'v1', '继续')
+  let signal = null
+  let entered
+  const enteredPromise = new Promise(resolve => { entered = resolve })
+  let aborted = false
+  host.setRunTask(async input => {
+    signal = input.signal
+    entered()
+    return await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        aborted = true
+        reject(Object.assign(new Error('任务已取消'), { name: 'AbortError' }))
+      }
+      if (input.signal.aborted) onAbort()
+      else input.signal.addEventListener('abort', onAbort, { once: true })
+    })
+  })
+  const pending = callHost(host, 'summarize', { gameId: GAME })
+  await enteredPromise
+  assert.equal(host.calls.saveTurnData.length, 0)
+  const settings = await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: false })
+  assert.equal(settings.gameEffective, false)
+  await assert.rejects(
+    pending,
+    error => error?.code === 'SHUJUKU_COMPACTION_STOPPED' && /已中止，结果未保存/.test(error.message),
+  )
+  assert.equal(aborted, true)
+  assert.equal(signal.aborted, true)
+  assert.equal(host.calls.saveTurnData.length, 0)
+  assert.equal(host.records.length, 0)
+  // 运行态已清理：重新开启本局后可正常整理并写入
+  host.setRunTask(submitRows([fields(2, { summary: '重开后的整理' })]))
+  assert.equal((await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: true })).gameEffective, true)
+  assert.equal((await callHost(host, 'summarize', { gameId: GAME })).ok, true)
+  assert.equal(host.records.length, 1)
+})
+
+test('在途整理中止：关闭总开关后宿主忽略取消信号并返回结果，仍丢弃提交不保存', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：仓库线索。', 'v1', '继续')
+  let entered
+  const enteredPromise = new Promise(resolve => { entered = resolve })
+  let release
+  const releasePromise = new Promise(resolve => { release = resolve })
+  let captured = null
+  let toolResult = null
+  host.setRunTask(async input => {
+    captured = input
+    entered()
+    await releasePromise
+    toolResult = await input.tools[0].execute(completeSubmission([fields(2, { summary: '关闭后仍返回的整理' })]))
+    return { text: '已完成' }
+  })
+  const pending = callHost(host, 'summarize', { gameId: GAME })
+  await enteredPromise
+  const settings = await callHost(host, 'set-compaction-master', { enabled: false })
+  assert.equal(settings.masterEnabled, false)
+  assert.equal(captured.signal.aborted, true)
+  release()
+  await assert.rejects(
+    pending,
+    error => error?.code === 'SHUJUKU_COMPACTION_STOPPED' && /已中止，结果未保存/.test(error.message),
+  )
+  assert.equal(toolResult.ok, false)
+  assert.match(toolResult.error, /已中止/)
+  assert.equal(host.calls.saveTurnData.length, 0)
+  assert.equal(host.records.length, 0)
+})
+
+test('在途补全大总结中止：关闭总开关后取消任务且不写入大总结', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 100 } })
+  host.addTurn('第二轮正文。', 'v1', '继续')
+  host.addTurn('第三轮正文。', 'v1', '继续')
+  host.setRunTask(submitRows([fields(1), fields(2), fields(3)]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  if (host.records[0]?.data?.tables) delete host.records[0].data.tables.classicMode
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 1 } })
+  const savedBefore = host.calls.saveTurnData.length
+  let entered
+  const enteredPromise = new Promise(resolve => { entered = resolve })
+  let signal = null
+  host.setRunTask(async input => {
+    signal = input.signal
+    entered()
+    return await new Promise((resolve, reject) => {
+      input.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+    })
+  })
+  const pending = callHost(host, 'classic-backfill', { gameId: GAME })
+  await enteredPromise
+  await callHost(host, 'set-compaction-master', { enabled: false })
+  await assert.rejects(
+    pending,
+    error => error?.code === 'SHUJUKU_COMPACTION_STOPPED' && /已中止，结果未保存/.test(error.message),
+  )
+  assert.equal(signal.aborted, true)
+  assert.equal(host.calls.saveTurnData.length, savedBefore)
+})
+
+test('整局设置写入串行：并发的单局开关与自动整理保存不会互相覆盖字段，失败后队列继续可用', async () => {
+  const host = createFakeHost()
+  host.gameDataMap.set(GAME, { unrelatedGame: { keep: true } })
+  const realRead = host.tavern.readGameData
+  const realSave = host.tavern.saveGameData
+  host.tavern.readGameData = async args => {
+    const snapshot = await realRead(args)
+    await new Promise(resolve => setTimeout(resolve, 15))
+    return snapshot
+  }
+  host.tavern.saveGameData = async args => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+    return await realSave(args)
+  }
+  await Promise.all([
+    callHost(host, 'set-auto', { gameId: GAME, enabled: false }),
+    callHost(host, 'set-game-compaction', { gameId: GAME, enabled: false }),
+  ])
+  assert.deepEqual(host.gameDataMap.get(GAME), {
+    unrelatedGame: { keep: true },
+    autoSummarize: false,
+    compactionEnabled: false,
+  })
+
+  await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: true })
+  let failOnce = true
+  host.tavern.saveGameData = async args => {
+    await new Promise(resolve => setTimeout(resolve, 5))
+    if (failOnce) {
+      failOnce = false
+      throw new Error('write failed once')
+    }
+    return await realSave(args)
+  }
+  await assert.rejects(callHost(host, 'set-auto', { gameId: GAME, enabled: true }), /write failed once/)
+  await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: true })
+  assert.deepEqual(host.gameDataMap.get(GAME), {
+    unrelatedGame: { keep: true },
+    autoSummarize: false,
+    compactionEnabled: true,
+  })
+})
+
+test('压缩策略解析：对局列表慢时不阻塞宿主且不重复读取，后台列表完成后恢复新局接管', async () => {
+  const host = createFakeHost({ defaultCompactionEnabled: false })
+  const realNow = Date.now
+  Date.now = () => 5000
+  try {
+    await callHost(host, 'set-compaction-master', { enabled: true })
+  } finally {
+    Date.now = realNow
+  }
+  host.addGame('g-slow', 6000)
+  let releaseCatalog = null
+  let listCalls = 0
+  host.setListGames(async () => {
+    listCalls += 1
+    return await new Promise(resolve => { releaseCatalog = resolve })
+  })
+  const startedAt = Date.now()
+  const first = await host.compactionPolicyDef.resolve({ gameId: 'g-slow' })
+  const elapsed = Date.now() - startedAt
+  assert.equal(first, null)
+  assert.equal(listCalls, 1)
+  assert.ok(elapsed < 480, `列表卡住时 resolve 应在宿主时限内交还策略，实际 ${elapsed}ms`)
+  // 列表仍在等待时重复调用不再触发新的列表读取
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-slow' }), null)
+  assert.equal(listCalls, 1)
+  assert.equal(typeof releaseCatalog, 'function')
+  releaseCatalog([{ gameId: GAME, createdAt: 1000 }, { gameId: 'g-slow', createdAt: 6000 }])
+  await waitFor(async () => (await host.compactionPolicyDef.resolve({ gameId: 'g-slow' })) !== null, '后台列表读取完成后应恢复按新局接管')
+  assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-slow' }), { foreground: { mode: 'off' } })
+  assert.equal(listCalls, 1)
+
+  // 列表成功返回但不含该局：冷却期内重复解析不反复读取列表
+  host.addGame('g-missing', 6000)
+  host.setListGames(async () => {
+    listCalls += 1
+    return []
+  })
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-missing' }), null)
+  const afterMissingLookup = listCalls
+  assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-missing' }), null)
+  assert.equal(listCalls, afterMissingLookup)
+})
+
 test('经典大总结：达到可见窗口后才允许追加，增量保存并只隐藏写入前可见纪要，新行可见且可继续整理', async () => {
   const host = createFakeHost()
   assert.deepEqual(await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2, historyRounds: 3 } }), {
