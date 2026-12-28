@@ -1553,7 +1553,7 @@ window.__ModuleLoader__.load({
           const result = await call(ui, 'set-compaction-master', { enabled: next, ...(gameId ? { gameId } : {}) })
           if (mountedRef.current) {
             setCompactionSettings(result && typeof result === 'object' ? result : null)
-            setNotice(next ? '总开关已开启。新创建的对局默认开启本局接管；已有对局沿用各自的本局开关。' : '总开关已关闭，插件功能暂停；单局设置已保留。')
+            setNotice(next ? '' : '总开关已关闭，插件功能暂停；单局设置已保留。')
           }
           await refreshAfterGateChange()
         } catch (error) {
@@ -1910,23 +1910,25 @@ window.__ModuleLoader__.load({
       const compactionControls = compactionSettings && compactionSettings.hostSupports !== false
         ? h('div', { className: 'sj-inject', 'data-compaction-controls': '1' },
             h('div', { className: 'sj-inject-title' }, '记忆接管'),
-            h('div', { className: 'sj-inject-hint' }, '总开关关闭时，本插件所有功能不运行。首次开启后，新创建的对局默认开启本局接管，此前的对局默认关闭；关闭期间新建的对局默认关闭。单局开关可随时调整，关闭总开关不会清除单局设置。'),
-            h('label', { className: 'sj-check', key: 'compaction-master' },
+            h('div', { className: 'sj-inject-hint' }, compactionSettings.masterEnabled
+              ? '总开关已开启。新创建的对局默认开启本局接管；已有对局沿用各自的本局开关。'
+              : '总开关关闭时，本插件所有功能不运行。首次开启后，新创建的对局默认开启本局接管，此前的对局默认关闭；关闭期间新建的对局默认关闭。单局开关可随时调整，关闭总开关不会清除单局设置。'),
+            h('label', { className: 'sj-check', key: 'compaction-master', style: { alignSelf: 'flex-start' } },
               h('input', {
                 type: 'checkbox', checked: compactionSettings.masterEnabled === true, disabled: compactionBusy,
                 'data-compaction-master': '1', 'aria-label': '总开关', onChange: onToggleCompactionMaster,
               }),
               h('span', null, '总开关（整个插件）')),
-            h('label', { className: 'sj-check', key: 'compaction-game' },
+            h('label', { className: 'sj-check', key: 'compaction-game', style: { alignSelf: 'flex-start' } },
               h('input', {
                 type: 'checkbox', checked: compactionSettings.gameSetting === true, disabled: compactionBusy || !gameId,
                 'data-compaction-game': '1', 'aria-label': '本局接管', onChange: onToggleGameCompaction,
               }),
               h('span', null, '本局由数据库接管')),
             !gameId ? h('div', { className: 'sj-inject-hint' }, '请先打开一局对局后再设置本局开关。') : null,
-            h('div', { className: 'sj-inject-hint' }, compactionSettings.masterEnabled && compactionSettings.gameSetting === true
-              ? '本局已由数据库接管。'
-              : (compactionSettings.masterEnabled ? '本局接管未开启，插件在本局不运行。' : '总开关未开启，插件全部功能暂停；单局开关仅作预配置。')),
+            compactionSettings.masterEnabled && compactionSettings.gameSetting === true
+              ? null
+              : h('div', { className: 'sj-inject-hint' }, compactionSettings.masterEnabled ? '本局接管未开启，插件在本局不运行。' : '总开关未开启，插件全部功能暂停；单局开关仅作预配置。'),
             h('div', { className: 'sj-inject-hint' }, '开启接管的对局请勿使用酒馆自带的压缩上下文入口：误点会生成或更新压缩摘要，与本插件的纪要同时送入模型；对局已有的压缩摘要也无法由本插件排除。'))
         : null
 

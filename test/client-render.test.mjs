@@ -1609,6 +1609,9 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
     return tree
   }
   const inputByData = (tree, key) => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-compaction-' + key] === '1')
+  const labelByData = (tree, key) => elementsOf(tree).find(el => el.type === 'label' && (el.children || []).includes(inputByData(tree, key)))
+  const masterOnHint = '总开关已开启。新创建的对局默认开启本局接管；已有对局沿用各自的本局开关。'
+  const masterOffHint = '总开关关闭时，本插件所有功能不运行。首次开启后，新创建的对局默认开启本局接管，此前的对局默认关闭；关闭期间新建的对局默认关闭。单局开关可随时调整，关闭总开关不会清除单局设置。'
   let tree = await flush(harness.render(render))
   let text = textOf(tree)
   assert.ok(text.includes('插件总开关未开启'))
@@ -1617,14 +1620,23 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
   assert.ok(!calls.some(call => call.route === 'shujuku/read'))
   assert.equal(inputByData(tree, 'master').props.checked, false)
   assert.equal(inputByData(tree, 'game').props.checked, false)
+  // 总开关关闭时保留原说明；两个开关的可点击区域只包住复选框与文字，不撑满整行。
+  assert.ok(text.includes(masterOffHint))
+  assert.ok(!text.includes(masterOnHint))
+  for (const key of ['master', 'game']) assert.equal(labelByData(tree, key).props.style.alignSelf, 'flex-start')
 
   await inputByData(tree, 'master').props.onChange({ target: { checked: true } })
   tree = await flush(harness.render(render))
   text = textOf(tree)
   assert.ok(calls.some(call => call.route === 'shujuku/set-compaction-master' && call.args.enabled === true && call.args.gameId === 'g1'))
   assert.ok(text.includes('本局尚未开启数据库接管'))
+  assert.ok(text.includes(masterOnHint))
+  assert.ok(!text.includes(masterOffHint))
+  assert.equal(text.split(masterOnHint).length - 1, 1)
+  assert.ok(text.includes('本局接管未开启，插件在本局不运行'))
   assert.equal(inputByData(tree, 'master').props.checked, true)
   assert.equal(inputByData(tree, 'game').props.checked, false)
+  for (const key of ['master', 'game']) assert.equal(labelByData(tree, key).props.style.alignSelf, 'flex-start')
   assert.ok(!calls.some(call => call.route === 'shujuku/read'))
 
   await inputByData(tree, 'game').props.onChange({ target: { checked: true } })
@@ -1635,7 +1647,10 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
   assert.ok(text.includes('茶馆会面'))
   assert.equal(inputByData(tree, 'master').props.checked, true)
   assert.equal(inputByData(tree, 'game').props.checked, true)
-  assert.ok(text.includes('本局已由数据库接管'))
+  // 本局开关与接管状态只保留按钮本身的一句，不再在下方重复。
+  assert.ok(!text.includes('本局已由数据库接管'))
+  assert.ok(!text.includes('本局接管未开启，插件在本局不运行'))
+  assert.equal(text.split(masterOnHint).length - 1, 1)
 
   // 运行中关闭总开关：硬闸生效切到阻塞视图，单局设置保留
   await inputByData(tree, 'master').props.onChange({ target: { checked: false } })
@@ -1646,6 +1661,8 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
   assert.equal(inputByData(tree, 'master').props.checked, false)
   assert.equal(inputByData(tree, 'game').props.checked, true)
   assert.ok(text.includes('单局开关仅作预配置'))
+  assert.ok(text.includes(masterOffHint))
+  assert.ok(!text.includes(masterOnHint))
   harness.unmount()
 })
 
