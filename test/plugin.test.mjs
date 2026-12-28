@@ -373,7 +373,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/compaction-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/memory-receipts', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-compaction-master', 'shujuku/set-game-compaction', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-memory-strategy', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/compaction-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/locks', 'shujuku/logs', 'shujuku/memory-receipts', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-compaction-master', 'shujuku/set-game-compaction', 'shujuku/set-game-template', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-memory-strategy', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   assert.equal(host.turnSectionDefs.length, 32)
@@ -3019,9 +3019,23 @@ test('首次整理八表必须显式提交：缺任一表均校验失败，空�
   assert.deepEqual(next.rows.map(row => row.summary), ['首次完整八表', '已有旧快照后可省略其它表'])
 })
 
-test('数据注入设置：默认全开，按人物卡保存并在同卡切换后保留，不同人物卡互不影响', async () => {
+test('正文附带只由当前模板决定：旧按人物卡偏好保留但不生效，模板内启用的表全部附带', async () => {
   const host = createFakeHost()
+  assert.equal(host.handlers.has('shujuku/injection-settings'), false)
+  assert.equal(host.handlers.has('shujuku/set-injection'), false)
   host.addTurn('第二轮正文：在茶馆见到林默与周伯。', 'v1', '继续')
+  const legacyData = {
+    theme: 'dark',
+    compactionControl: { version: 1, masterEnabled: true, intervals: [{ from: 0, to: null }] },
+    injection: {
+      version: 1,
+      cards: [{
+        cardId: 'card-1',
+        disabled: ['globalState', 'protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters', 'relations'],
+      }],
+    },
+  }
+  host.pluginDataState.value = structuredClone(legacyData)
   host.setRunTask(async input => {
     const result = await input.tools[0].execute(completeSubmission(
       [fields(2, { summary: '注入设置测试' })],
@@ -3032,148 +3046,33 @@ test('数据注入设置：默认全开，按人物卡保存并在同卡切换�
   })
   await callHost(host, 'summarize', { gameId: GAME })
 
-  const initial = await callHost(host, 'injection-settings', { gameId: GAME })
-  assert.equal(initial.available, true)
-  assert.deepEqual(initial.tables.map(table => [table.key, table.label, table.locked, table.inject]), [
-    ['chronicle', '纪要表与大总结', true, true],
-    ['globalState', '全局数据表', false, true],
-    ['protagonist', '主角信息表', false, true],
-    ['options', '选项表', false, true],
-    ['protagonistSkills', '主角技能表', false, true],
-    ['inventory', '背包物品表', false, true],
-    ['quests', '任务与事件表', false, true],
-    ['importantCharacters', '重要角色表', false, true],
-  ])
-
-  const before = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '林默 AM0001' })
-  for (const part of ['# 全局数据表', '# 主角信息表', '# 选项表', '# 主角技能表', '# 背包物品表', '# 任务与事件表', '<已登场角色>', '林默', '<记忆回溯>']) {
-    assert.ok(before.includes(part), `默认应注入 ${part}`)
+  // 旧数据里所有表都被标过关闭，但新版本不读取该偏好，默认模板内启用的表仍全部附带。
+  const all = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '林默 AM0001' })
+  for (const part of ['# 全局数据表', '# 主角信息表', '# 选项表', '# 主角技能表', '# 背包物品表', '# 任务与事件表', '<已登场角色>', '林默', '沈砚', '<记忆回溯>']) {
+    assert.ok(all.includes(part), `模板内启用的 ${part} 应附带，不受旧偏好影响`)
   }
+  assert.deepEqual(host.pluginDataState.value, legacyData, '旧的按人物卡数据原样保留，不读取也不删除')
 
-  for (const table of ['protagonist', 'inventory', 'importantCharacters', 'protagonistSkills', 'quests', 'options']) {
-    assert.deepEqual(await callHost(host, 'set-injection', { gameId: GAME, table, enabled: false }), { ok: true, table, inject: false })
+  // 新增自定义表与删除系统表只改模板：启用的自定义表附带，删除的系统表不再附带。
+  const template = {
+    version: 1,
+    sheets: [{
+      key: 'relations', name: '人物志',
+      columns: [{ key: 'name', name: '姓名' }, { key: 'note', name: '备注' }],
+      initialRows: [{ name: '周伯', note: '茶馆掌柜' }],
+    }],
+    removedBuiltins: ['options', 'inventory', 'importantCharacters'],
   }
-  const stored = host.pluginDataState.value
-  assert.deepEqual(stored.injection.cards, [{
-    cardId: 'card-1',
-    disabled: ['protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters'],
-  }])
-  const after = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '林默 AM0001' })
-  for (const part of ['# 主角信息表', '# 选项表', '# 主角技能表', '# 背包物品表', '# 任务与事件表', '<已登场角色>', '# 重要角色表', '沈砚', '林默', '茶馆掌柜']) {
-    assert.ok(!after.includes(part), `关闭后不应注入 ${part}`)
+  assert.equal((await callHost(host, 'save-template-preset', { name: '带人物志', template, activate: true })).ok, true)
+  const scoped = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续 林默' })
+  assert.ok(scoped.includes('# 人物志表') && scoped.includes('周伯'))
+  assert.ok(scoped.includes('# 主角信息表') && scoped.includes('沈砚'))
+  assert.ok(scoped.includes('# 任务与事件表'))
+  for (const part of ['# 选项表', '# 背包物品表', '# 重要角色表', '<已登场角色>']) {
+    assert.ok(!scoped.includes(part), `模板已删除的 ${part} 不应附带`)
   }
-  for (const part of ['# 全局数据表', '旧城区·茶馆', '<记忆回溯>', '注入设置测试']) {
-    assert.ok(after.includes(part), `仍应注入 ${part}`)
-  }
-  assert.equal((await callHost(host, 'read', { gameId: GAME })).protagonist.char_name, '沈砚')
-  assert.equal((await callHost(host, 'read', { gameId: GAME })).importantCharacters.rows.length, 2)
-
-  // 同一人物卡的新对局 / 切换人物卡：同卡沿用，异卡互不影响
-  host.setCardId('card-2')
-  const otherCard = await callHost(host, 'injection-settings', { gameId: GAME })
-  assert.ok(otherCard.tables.every(table => table.inject === true))
-  const otherText = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '林默' })
-  assert.ok(otherText.includes('# 主角信息表') && otherText.includes('# 重要角色表'))
-  host.setCardId('card-1')
-  const sameCard = await callHost(host, 'injection-settings', { gameId: GAME })
-  assert.equal(sameCard.tables.find(table => table.key === 'protagonist').inject, false)
-  assert.equal(sameCard.tables.find(table => table.key === 'globalState').inject, true)
-
-  assert.deepEqual(await callHost(host, 'set-injection', { gameId: GAME, table: 'protagonist', enabled: true }), { ok: true, table: 'protagonist', inject: true })
-  const restored = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' })
-  assert.ok(restored.includes('# 主角信息表') && restored.includes('沈砚'))
-
-  // 无 updatePluginData 时退回串行读取 + 保存，仍能按卡保存
-  const update = host.tavern.updatePluginData
-  delete host.tavern.updatePluginData
-  assert.deepEqual(await callHost(host, 'set-injection', { gameId: GAME, table: 'quests', enabled: true }), { ok: true, table: 'quests', inject: true })
-  host.tavern.updatePluginData = update
-  assert.equal((await callHost(host, 'injection-settings', { gameId: GAME })).tables.find(table => table.key === 'quests').inject, true)
-})
-
-test('数据注入设置边界：纪要表不可关、非法参数拒绝；未绑定人物卡或不支持插件数据时保持全部注入', async () => {
-  const host = createFakeHost()
-  host.addTurn('第二轮正文。', 'v1', '继续')
-  host.setRunTask(submitRows([fields(2, { summary: '边界测试' })]))
-  await callHost(host, 'summarize', { gameId: GAME })
-
-  assert.deepEqual(await callHost(host, 'set-injection', { gameId: GAME, table: 'chronicle', enabled: true }), { ok: true, table: 'chronicle', inject: true })
-  await assert.rejects(callHost(host, 'set-injection', { gameId: GAME, table: 'chronicle', enabled: false }), /纪要表固定注入，不能关闭/)
-  await assert.rejects(callHost(host, 'set-injection', { gameId: GAME, table: 'unknown', enabled: false }), /数据表无效/)
-  await assert.rejects(callHost(host, 'set-injection', { gameId: GAME, table: 'protagonist', enabled: 'no' }), /布尔值/)
-  assert.equal(host.pluginDataState.value, undefined)
-
-  await callHost(host, 'set-injection', { gameId: GAME, table: 'protagonist', enabled: false })
-  host.setCardId(null)
-  const noCard = await callHost(host, 'injection-settings', { gameId: GAME })
-  assert.equal(noCard.available, false)
-  assert.match(noCard.reason, /未绑定人物卡/)
-  assert.ok(noCard.tables.every(table => table.inject === true && table.locked === (table.key === 'chronicle')))
-  await assert.rejects(callHost(host, 'set-injection', { gameId: GAME, table: 'options', enabled: false }), /未绑定人物卡/)
-  const fallbackText = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' })
-  assert.ok(fallbackText.includes('# 主角信息表') && fallbackText.includes('沈砚'))
-
-  const unsupported = createFakeHost({ pluginData: false })
-  unsupported.addTurn('第二轮正文。', 'v1', '继续')
-  unsupported.setRunTask(submitRows([fields(2, { summary: '无插件数据接口' })]))
-  // 新门控需要读取插件数据里的总开关；没有插件数据接口时直接不运行
-  await assert.rejects(callHost(unsupported, 'summarize', { gameId: GAME }), /无法读取插件的开关设置/)
-  await assert.rejects(callHost(unsupported, 'injection-settings', { gameId: GAME }), /无法读取插件的开关设置/)
-  assert.equal(await unsupported.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' }), '')
-  await assert.rejects(callHost(unsupported, 'set-injection', { gameId: GAME, table: 'options', enabled: false }), /无法读取插件的开关设置/)
-
-  // 读取插件数据异常时注入退回全部开启，不影响正文
-  host.setCardId('card-1')
-  host.tavern.readPluginData = async () => { throw new Error('read failed') }
-  const degraded = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' })
-  assert.ok(degraded.includes('# 主角信息表') && degraded.includes('沈砚'))
-  const logs = (await callHost(host, 'logs', { limit: 100 })).entries
-  assert.ok(logs.some(entry => entry.stage === 'inject' && entry.level === 'warn' && entry.message.includes('按全部注入处理')))
-})
-
-test('数据注入设置只影响正文附带：关闭的表仍参与整理上下文、面板读取、编辑与重置', async () => {
-  const host = createFakeHost()
-  host.addTurn('第二轮正文：茶馆会面。', 'v1', '继续')
-  host.setRunTask(async input => {
-    const result = await input.tools[0].execute(completeSubmission(
-      [fields(2, { summary: '第一轮整理' })],
-      { protagonist_skills: skills(), inventory: inventory(), quests: quests(), important_characters: characters() },
-    ))
-    assert.equal(result.ok, true)
-    return { text: 'ok' }
-  })
-  await callHost(host, 'summarize', { gameId: GAME })
-  await callHost(host, 'set-injection', { gameId: GAME, table: 'protagonist', enabled: false })
-  await callHost(host, 'set-injection', { gameId: GAME, table: 'protagonistSkills', enabled: false })
-  await callHost(host, 'set-injection', { gameId: GAME, table: 'importantCharacters', enabled: false })
-
-  host.addTurn('第三轮正文：周伯递来账册。', 'v1', '翻看账册')
-  let secondPrompt = ''
-  host.setRunTask(async input => {
-    secondPrompt = input.prompt
-    const result = await input.tools[0].execute({ rows: [fields(3, { summary: '第二轮整理' })] })
-    assert.equal(result.ok, true)
-    return { text: 'ok' }
-  })
-  assert.deepEqual(await callHost(host, 'summarize', { gameId: GAME }), { ok: true, added: 1, throughTurn: 3 })
-  assert.ok(secondPrompt.includes('沈砚'))
-  assert.ok(secondPrompt.includes('林默'))
-  assert.ok(secondPrompt.includes('野外急救'))
-
-  const view = await callHost(host, 'read', { gameId: GAME })
-  assert.equal(view.protagonist.char_name, '沈砚')
-  assert.equal(view.protagonistSkills.rows.length, 2)
-  assert.equal(view.importantCharacters.rows.length, 2)
-  assert.deepEqual(view.rows.map(row => row.summary), ['第一轮整理', '第二轮整理'])
-
-  await assert.rejects(callHost(host, 'update-protagonist', { gameId: GAME, patch: { char_name: '' } }), /不能为空/)
-  await callHost(host, 'update-options', { gameId: GAME, patch: { option_1: '新的行动选项' } })
-  assert.equal((await callHost(host, 'read', { gameId: GAME })).options.option_1, '新的行动选项')
-  const reset = await callHost(host, 'reset', { gameId: GAME })
-  assert.deepEqual(reset, { ok: true, cleared: 2, clearedRows: 2 })
-  const afterReset = await callHost(host, 'read', { gameId: GAME })
-  assert.equal(afterReset.protagonist.char_name, '沈砚')
-  assert.equal(afterReset.importantCharacters.rows.length, 2)
+  assert.deepEqual(host.pluginDataState.value.injection, legacyData.injection)
+  assert.equal(host.pluginDataState.value.theme, 'dark')
 })
 
 test('运行门控：只支持提供 compactionPolicy 能力的新宿主，按总开关与单局开关按局放行', async () => {
@@ -4769,20 +4668,20 @@ async function expectPreRegistrationSwitchCancels(switchFn) {
   host.setRunTask(submitRows([fields(1, { summary: '旧事概要' })]))
   await callHost(host, 'summarize', { gameId: GAME })
   await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' })
-  const originalGetGameCardId = host.tavern.getGameCardId
+  const originalGetHistory = host.tavern.getHistory
   let enteredResolve
   const entered = new Promise(resolve => { enteredResolve = resolve })
-  let releaseCardId = null
-  host.tavern.getGameCardId = async args => {
+  let releaseHistory = null
+  host.tavern.getHistory = async args => {
     enteredResolve()
-    await new Promise(resolve => { releaseCardId = resolve })
-    return await originalGetGameCardId.call(host.tavern, args)
+    await new Promise(resolve => { releaseHistory = resolve })
+    return await originalGetHistory.call(host.tavern, args)
   }
   const before = host.calls.runTask.length
   const pending = host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '读取阶段关闭', storyTurn: 3 })
   await entered
   await switchFn(host)
-  releaseCardId()
+  releaseHistory()
   assert.equal(await pending, '')
   assert.equal(host.calls.runTask.length, before)
 }

@@ -1,5 +1,5 @@
 // shujuku（龙血玄黄·数据库 DSH Tavern 移植）宿主侧入口。
-// 八张表的整理、编辑与查看，固定经典大总结记忆、正文历史窗口接入与按人物卡的注入开关。
+// 八张表的整理、编辑与查看，固定经典大总结记忆与正文历史窗口接入。
 import { HANDLER_PREFIX, createChronicleService } from './lib/service.mjs'
 import { MAX_INJECTION_SECTIONS } from './lib/injection.mjs'
 
@@ -70,8 +70,6 @@ export function apply(ctx) {
   registerGatedHandle('set-auto', async args => service.setAutoSummarize(args?.gameId, args?.enabled))
   registerGatedHandle('classic-settings', async args => service.readClassicSettings(args?.gameId))
   registerGatedHandle('set-classic-settings', async args => service.setClassicSettings(args?.patch, args?.gameId))
-  registerGatedHandle('injection-settings', async args => service.readInjectionSettings(args?.gameId))
-  registerGatedHandle('set-injection', async args => service.setInjectionEnabled(args?.gameId, args?.table, args?.enabled))
   registerGatedHandle('templates', async args => service.readTemplates(args?.gameId))
   registerGatedHandle('save-template-preset', async args => service.saveTemplatePreset(args))
   registerGatedHandle('delete-template-preset', async args => service.deleteTemplatePreset(args?.name))
