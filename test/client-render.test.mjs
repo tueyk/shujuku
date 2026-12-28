@@ -1239,8 +1239,9 @@ test('client.js Panel：运行门控不通过时只显示阻塞提示与开关�
   const text = textOf(tree)
   assert.ok(text.includes('数据库'))
   assert.ok(text.includes(reason))
-  assert.ok(text.includes('总开关（整个插件）'))
+  assert.ok(text.includes('总开关'))
   assert.ok(text.includes('本局由数据库接管'))
+  assert.equal(elementsOf(tree).filter(el => el.props?.role === 'switch').length, 2)
   assert.ok(text.includes('请勿使用酒馆自带的压缩上下文入口'))
   assert.ok(!text.includes('读取中…'))
   assert.deepEqual(calls, ['shujuku/host-status', 'shujuku/compaction-settings'])
@@ -1612,24 +1613,33 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
     }
     return tree
   }
-  const inputByData = (tree, key) => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-compaction-' + key] === '1')
-  const labelByData = (tree, key) => elementsOf(tree).find(el => el.type === 'label' && (el.children || []).includes(inputByData(tree, key)))
+  const switchByData = (tree, key) => elementsOf(tree).find(el => el.type === 'button' && el.props?.role === 'switch' && el.props?.['data-compaction-' + key] === '1')
+  const checkedOf = (tree, key) => switchByData(tree, key).props['aria-checked']
   const masterOnHint = '总开关已开启。新创建的对局默认开启本局接管；已有对局沿用各自的本局开关。'
-  const masterOffHint = '总开关关闭时，本插件所有功能不运行。首次开启后，新创建的对局默认开启本局接管，此前的对局默认关闭；关闭期间新建的对局默认关闭。单局开关可随时调整，关闭总开关不会清除单局设置。'
+  const masterOffHint = '总开关已关闭。本插件所有功能暂停；关闭期间新建的对局默认关闭，单局设置会保留。'
   let tree = await flush(harness.render(render))
   let text = textOf(tree)
   assert.ok(text.includes('插件总开关未开启'))
   assert.ok(text.includes('请勿使用酒馆自带的压缩上下文入口'))
   assert.ok(text.includes('已有') || text.includes('已有的压缩摘要也无法由本插件排除'))
   assert.ok(!calls.some(call => call.route === 'shujuku/read'))
-  assert.equal(inputByData(tree, 'master').props.checked, false)
-  assert.equal(inputByData(tree, 'game').props.checked, false)
-  // 总开关关闭时保留原说明；两个开关的可点击区域只包住复选框与文字，不撑满整行。
+  assert.equal(checkedOf(tree, 'master'), 'false')
+  assert.equal(checkedOf(tree, 'game'), 'false')
+  // 两个开关是右侧的独立开关按钮，说明固定放在各自行下方，不依赖点击文字标签展开热区。
   assert.ok(text.includes(masterOffHint))
   assert.ok(!text.includes(masterOnHint))
-  for (const key of ['master', 'game']) assert.equal(labelByData(tree, key).props.style.alignSelf, 'flex-start')
+  for (const key of ['master', 'game']) {
+    const control = switchByData(tree, key)
+    assert.ok(control.props.className.includes('sj-switch'))
+    assert.equal(control.props.disabled, false)
+  }
+  const switchRows = () => elementsOf(tree).filter(el => el.props?.className === 'sj-switch-row')
+  assert.equal(switchRows().length, 2)
+  assert.ok(textOf(switchRows()[0]).includes(masterOffHint))
+  assert.ok(textOf(switchRows()[1]).includes('本局由数据库接管'))
+  assert.ok(textOf(switchRows()[1]).includes('关闭后本局不整理、不注入'))
 
-  await inputByData(tree, 'master').props.onChange({ target: { checked: true } })
+  await switchByData(tree, 'master').props.onClick()
   tree = await flush(harness.render(render))
   text = textOf(tree)
   assert.ok(calls.some(call => call.route === 'shujuku/set-compaction-master' && call.args.enabled === true && call.args.gameId === 'g1'))
@@ -1638,32 +1648,32 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
   assert.ok(!text.includes(masterOffHint))
   assert.equal(text.split(masterOnHint).length - 1, 1)
   assert.ok(text.includes('本局接管未开启，插件在本局不运行'))
-  assert.equal(inputByData(tree, 'master').props.checked, true)
-  assert.equal(inputByData(tree, 'game').props.checked, false)
-  for (const key of ['master', 'game']) assert.equal(labelByData(tree, key).props.style.alignSelf, 'flex-start')
+  assert.equal(checkedOf(tree, 'master'), 'true')
+  assert.equal(checkedOf(tree, 'game'), 'false')
+  assert.equal(switchByData(tree, 'master').props.className.includes('sj-switch-on'), true)
   assert.ok(!calls.some(call => call.route === 'shujuku/read'))
 
-  await inputByData(tree, 'game').props.onChange({ target: { checked: true } })
+  await switchByData(tree, 'game').props.onClick()
   tree = await flush(harness.render(render))
   text = textOf(tree)
   assert.ok(calls.some(call => call.route === 'shujuku/set-game-compaction' && call.args.enabled === true && call.args.gameId === 'g1'))
   assert.ok(calls.some(call => call.route === 'shujuku/read'))
   assert.ok(text.includes('茶馆会面'))
-  assert.equal(inputByData(tree, 'master').props.checked, true)
-  assert.equal(inputByData(tree, 'game').props.checked, true)
+  assert.equal(checkedOf(tree, 'master'), 'true')
+  assert.equal(checkedOf(tree, 'game'), 'true')
   // 本局开关与接管状态只保留按钮本身的一句，不再在下方重复。
   assert.ok(!text.includes('本局已由数据库接管'))
   assert.ok(!text.includes('本局接管未开启，插件在本局不运行'))
   assert.equal(text.split(masterOnHint).length - 1, 1)
 
   // 运行中关闭总开关：硬闸生效切到阻塞视图，单局设置保留
-  await inputByData(tree, 'master').props.onChange({ target: { checked: false } })
+  await switchByData(tree, 'master').props.onClick()
   tree = await flush(harness.render(render))
   text = textOf(tree)
   assert.ok(calls.some(call => call.route === 'shujuku/set-compaction-master' && call.args.enabled === false))
   assert.ok(text.includes('插件总开关未开启'))
-  assert.equal(inputByData(tree, 'master').props.checked, false)
-  assert.equal(inputByData(tree, 'game').props.checked, true)
+  assert.equal(checkedOf(tree, 'master'), 'false')
+  assert.equal(checkedOf(tree, 'game'), 'true')
   assert.ok(text.includes('单局开关仅作预配置'))
   assert.ok(text.includes(masterOffHint))
   assert.ok(!text.includes(masterOnHint))
@@ -1731,7 +1741,7 @@ test('client.js Panel：轮询发现门控关闭后刷新开关状态，不在�
   }
   try {
     const render = () => Panel({ ui, gameId: 'g1' })
-    const inputByData = (tree, key) => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-compaction-' + key] === '1')
+    const switchByData = (tree, key) => elementsOf(tree).find(el => el.type === 'button' && el.props?.role === 'switch' && el.props?.['data-compaction-' + key] === '1')
     const settle = async () => {
       let tree = harness.render(render)
       for (let i = 0; i < 8; i += 1) {
@@ -1742,7 +1752,7 @@ test('client.js Panel：轮询发现门控关闭后刷新开关状态，不在�
     }
     let tree = await settle()
     assert.ok(textOf(tree).includes('茶馆会面'))
-    assert.equal(inputByData(tree, 'master').props.checked, true)
+    assert.equal(switchByData(tree, 'master').props['aria-checked'], 'true')
     assert.equal(longTimers.length, 1)
 
     // 面板外的改动使总开关关闭；下一次轮询读业务数据失败后应切到阻塞视图并刷新为真实开关状态
@@ -1751,16 +1761,16 @@ test('client.js Panel：轮询发现门控关闭后刷新开关状态，不在�
     tree = await settle()
     const text = textOf(tree)
     assert.ok(text.includes('插件总开关未开启'))
-    assert.equal(inputByData(tree, 'master').props.checked, false)
-    assert.equal(inputByData(tree, 'game').props.checked, true)
+    assert.equal(switchByData(tree, 'master').props['aria-checked'], 'false')
+    assert.equal(switchByData(tree, 'game').props['aria-checked'], 'true')
     assert.ok(text.includes('单局开关仅作预配置'))
     assert.ok(!text.includes('本局已由数据库接管'))
 
     // 此时点击总开关应重新开启，而不是按陈旧状态再次发送关闭
-    await inputByData(tree, 'master').props.onChange({ target: { checked: true } })
+    await switchByData(tree, 'master').props.onClick()
     tree = await settle()
     assert.equal(master, true)
-    assert.equal(inputByData(tree, 'master').props.checked, true)
+    assert.equal(switchByData(tree, 'master').props['aria-checked'], 'true')
     assert.ok(textOf(tree).includes('茶馆会面'))
     harness.unmount()
   } finally {
@@ -1881,6 +1891,15 @@ test('client.js Panel 布局：顶栏只保留刷新，数据操作集中在设�
     assert.ok(settingsButtons.includes(label), `设置页签应包含按钮 ${label}`)
   }
   assert.ok(!settingsButtons.includes('刷新'))
+  const backupGroup = elementsOf(settingsPanel).find(el => el.props?.['data-settings-actions'] === 'backup')
+  const maintenanceGroup = elementsOf(settingsPanel).find(el => el.props?.['data-settings-actions'] === 'maintenance')
+  assert.ok(backupGroup, '应有备份与迁移分组')
+  assert.ok(maintenanceGroup, '应有整理与清理分组')
+  assert.deepEqual(elementsOf(backupGroup).filter(el => el.type === 'button').map(textOf), ['复制数据', '下载数据', '导入表格'])
+  assert.deepEqual(elementsOf(maintenanceGroup).filter(el => el.type === 'button').map(textOf), ['整理数据', '重置本局纪要', '重置数据库'])
+  assert.ok(textOf(backupGroup).includes('复制或下载当前数据'))
+  assert.ok(textOf(maintenanceGroup).includes('重置后无法恢复'))
+  assert.ok(maintenanceGroup.props.className.includes('sj-danger-zone'))
   buttonByLabel(settingsPanel, '重置数据库').props.onClick()
   tree = harness.render(render)
   assert.ok(textOf(panelOf('settings')).includes('确认重置数据库'))
@@ -1902,6 +1921,296 @@ test('client.js Panel 布局：顶栏只保留刷新，数据操作集中在设�
   const logsText = textOf(panelOf('logs'))
   assert.ok(logsText.includes('调试日志（1）'))
   assert.ok(logsText.includes('测试日志'))
+  harness.unmount()
+})
+
+test('client.js Panel 调试日志：关键词与级别筛选、显示条数、复制筛选结果', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const entries = [
+    { seq: 1, at: '2026-12-28T06:00:00.000Z', level: 'info', stage: 'read', message: '读取当前视图' },
+    { seq: 2, at: '2026-12-28T06:01:00.000Z', level: 'warn', stage: 'save', message: '保存较慢', detail: '耗时 3 秒' },
+    { seq: 3, at: '2026-12-28T06:02:00.000Z', level: 'error', stage: 'summarize', message: '模型调用失败', detail: '请求超时 30 秒' },
+    { seq: 4, at: '2026-12-28T06:03:00.000Z', level: 'info', stage: 'read', message: '另一条信息' },
+  ]
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/compaction-settings') return { ok: true, hostSupports: false }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: structuredClone(entries) }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
+      if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const panel = () => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'logs')
+  const countText = () => textOf(elementsOf(panel()).find(el => el.props?.['data-log-count'] === '1'))
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'logs').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  assert.ok(textOf(panel()).includes('调试日志（4）'))
+  assert.equal(countText(), '显示 4 / 4 条')
+  assert.ok(textOf(panel()).includes('模型调用失败'))
+
+  // 关键词同时匹配正文与展开详情，不区分大小写。
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '搜索日志内容').props.onChange({ target: { value: '超时' } })
+  tree = harness.render(render)
+  assert.equal(countText(), '显示 1 / 4 条')
+  assert.ok(textOf(panel()).includes('模型调用失败'))
+  assert.ok(!textOf(panel()).includes('读取当前视图'))
+  assert.ok(!textOf(panel()).includes('保存较慢'))
+
+  // 清空搜索后按级别筛选，只保留警告。
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '搜索日志内容').props.onChange({ target: { value: '' } })
+  tree = harness.render(render)
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '日志级别').props.onChange({ target: { value: 'warn' } })
+  tree = harness.render(render)
+  assert.equal(countText(), '显示 1 / 4 条')
+  assert.ok(textOf(panel()).includes('保存较慢'))
+  assert.ok(!textOf(panel()).includes('模型调用失败'))
+  assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '日志级别').props.value, 'warn')
+
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let copied = ''
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, writable: true,
+    value: { clipboard: { async writeText(text) { copied = text } } },
+  })
+  try {
+    await buttonByLabel(panel(), '复制筛选结果').props.onClick()
+    tree = harness.render(render)
+    assert.ok(copied.includes('[warn] save: 保存较慢'))
+    assert.ok(copied.includes('耗时 3 秒'))
+    assert.ok(!copied.includes('模型调用失败'))
+    assert.ok(textOf(tree).includes('调试日志已复制。'))
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor)
+    else delete globalThis.navigator
+  }
+
+  // 无匹配结果时显示空态并禁用复制。
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '日志级别').props.onChange({ target: { value: 'all' } })
+  tree = harness.render(render)
+  elementsOf(panel()).find(el => el.props?.['aria-label'] === '搜索日志内容').props.onChange({ target: { value: '不存在的内容' } })
+  tree = harness.render(render)
+  assert.equal(countText(), '显示 0 / 4 条')
+  assert.ok(textOf(panel()).includes('没有匹配的日志。'))
+  assert.equal(buttonByLabel(panel(), '复制筛选结果').props.disabled, true)
+  harness.unmount()
+})
+
+test('client.js Panel 未保存状态：页签与顶部提示同步，离开前注册 beforeunload 并在还原后移除', async () => {
+  const { harness, Panel, window: moduleWindow } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/compaction-settings') return { ok: true, hostSupports: false }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
+      if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const listeners = { beforeunload: [] }
+  moduleWindow.addEventListener = (type, fn) => {
+    if (type === 'beforeunload') listeners.beforeunload.push(fn)
+  }
+  moduleWindow.removeEventListener = (type, fn) => {
+    if (type !== 'beforeunload') return
+    const index = listeners.beforeunload.indexOf(fn)
+    if (index >= 0) listeners.beforeunload.splice(index, 1)
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const tabOf = id => elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === id)
+  const bannerOf = () => elementsOf(tree).find(el => el.props?.['data-unsaved-banner'] === '1')
+  const classicInput = key => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-classic-setting'] === key)
+  assert.equal(listeners.beforeunload.length, 0)
+  assert.ok(!textOf(tabOf('settings')).includes('未保存'))
+  assert.equal(bannerOf(), undefined)
+
+  classicInput('recentChronicleRows').props.onChange({ target: { value: '8' } })
+  tree = harness.render(render)
+  assert.ok(textOf(tabOf('settings')).includes('未保存'))
+  assert.ok(textOf(bannerOf()).includes('有未保存的修改：设置'))
+  assert.equal(listeners.beforeunload.length, 1)
+  let prevented = false
+  const event = { preventDefault() { prevented = true }, returnValue: undefined }
+  listeners.beforeunload[0](event)
+  assert.equal(prevented, true)
+  assert.equal(event.returnValue, '')
+  assert.equal(listeners.beforeunload.length, 1, '面板重绘不应重复注册离开提醒')
+
+  classicInput('recentChronicleRows').props.onChange({ target: { value: '15' } })
+  tree = harness.render(render)
+  assert.ok(!textOf(tabOf('settings')).includes('未保存'))
+  assert.equal(bannerOf(), undefined)
+  assert.equal(listeners.beforeunload.length, 0)
+  harness.unmount()
+})
+
+test('client.js Panel 更新配置：节奏预设、折叠高级参数、自定义识别与保存清除未保存标记', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  view.updateSettings = { autoUpdateThreshold: 2, autoUpdateFrequency: 4, updateBatchSize: 6 }
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args === undefined ? undefined : structuredClone(args) })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/compaction-settings') return { ok: true, hostSupports: false }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
+      if (route === 'shujuku/templates') return { ok: true, activePreset: '默认模板', presets: [], template: null }
+      if (route === 'shujuku/set-update-settings') {
+        view.updateSettings = structuredClone(args.patch)
+        return { ok: true, ...args.patch }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const panel = () => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'update')
+  const preset = id => elementsOf(panel()).find(el => el.props?.['data-update-preset'] === id)
+  const numInputs = () => elementsOf(panel()).filter(el => el.type === 'input' && el.props?.type === 'number')
+  assert.deepEqual(['timely', 'balanced', 'economy'].map(id => preset(id) ? textOf(preset(id)) : ''), ['及时', '均衡', '省调用'])
+  assert.ok(['timely', 'balanced', 'economy'].every(id => preset(id).props['aria-pressed'] === 'false'))
+  assert.ok(textOf(panel()).includes('当前为自定义参数，可在下方高级参数中调整。'))
+  assert.equal(numInputs().length, 0, '高级参数默认折叠')
+  assert.ok(textOf(elementsOf(panel()).find(el => el.props?.['data-update-advanced-toggle'] === '1')).includes('自定义 · 展开'))
+
+  preset('balanced').props.onClick()
+  tree = harness.render(render)
+  assert.equal(preset('balanced').props['aria-pressed'], 'true')
+  assert.ok(textOf(panel()).includes('每新增 3 楼触发一次自动整理，每次最多交给模型 3 楼。'))
+  assert.ok(textOf(elementsOf(panel()).find(el => el.props?.['data-update-advanced-toggle'] === '1')).includes('均衡 · 展开'))
+  assert.equal(numInputs().length, 0)
+  assert.ok(textOf(tree).includes('有未保存的修改：更新配置'))
+  assert.ok(textOf(elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'update')).includes('未保存'))
+
+  elementsOf(panel()).find(el => el.props?.['data-update-advanced-toggle'] === '1').props.onClick()
+  tree = harness.render(render)
+  assert.equal(numInputs().length, 3)
+  assert.deepEqual(numInputs().map(el => el.props.value), ['3', '3', '3'])
+  numInputs()[0].props.onChange({ target: { value: '4' } })
+  tree = harness.render(render)
+  assert.ok(['timely', 'balanced', 'economy'].every(id => preset(id).props['aria-pressed'] === 'false'))
+  assert.ok(textOf(panel()).includes('当前为自定义参数，可在下方高级参数中调整。'))
+  assert.ok(textOf(elementsOf(panel()).find(el => el.props?.['data-update-advanced-toggle'] === '1')).includes('自定义 · 收起'))
+
+  preset('economy').props.onClick()
+  tree = harness.render(render)
+  assert.equal(preset('economy').props['aria-pressed'], 'true')
+  assert.deepEqual(numInputs().map(el => el.props.value), ['5', '5', '5'])
+
+  await buttonByLabel(panel(), '保存更新配置').props.onClick()
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const saveCall = calls.filter(call => call.route === 'shujuku/set-update-settings').pop()
+  assert.deepEqual(saveCall.args, { gameId: 'g1', patch: { autoUpdateThreshold: 5, autoUpdateFrequency: 5, updateBatchSize: 5 } })
+  assert.ok(textOf(tree).includes('更新配置已保存。'))
+  assert.ok(!textOf(tree).includes('有未保存的修改：更新配置'))
+  assert.ok(!textOf(elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'update')).includes('未保存'))
+  harness.unmount()
+})
+
+test('client.js Panel 模板作用域：顶部固定显示当前对局与全局默认，指定预设可改回跟随全局', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const view = fullView()
+  view.template = {
+    version: 1,
+    sheets: [{ key: 'chronicle', builtin: true, name: '纪要', update: { auto: true, frequency: 1, skipFloors: 0 } }],
+  }
+  view.templateInfo = { mode: 'preset', presetName: '人物志', source: 'preset' }
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args === undefined ? undefined : structuredClone(args) })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/compaction-settings') return { ok: true, hostSupports: false }
+      if (route === 'shujuku/read') return structuredClone(view)
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '测试', tables: [] }
+      if (route === 'shujuku/templates') {
+        return {
+          ok: true, activePreset: '我的全局模板', gameMode: view.templateInfo.mode, gamePresetName: view.templateInfo.presetName,
+          presets: [{ name: '默认模板' }, { name: '我的全局模板' }, { name: '人物志' }], template: view.template,
+        }
+      }
+      if (route === 'shujuku/set-game-template') {
+        if (args.mode === 'inherit') {
+          view.templateInfo = { mode: 'inherit', presetName: '', source: 'inherit', selection: { mode: 'inherit', presetName: '' } }
+          return { ok: true, mode: 'inherit', template: structuredClone(view.template) }
+        }
+        throw new Error(`未预期的模板切换：${args.mode}`)
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const panel = () => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'template')
+  const scope = () => elementsOf(panel()).find(el => el.props?.['data-template-scope'])
+  const scopeBadge = () => elementsOf(scope()).find(el => typeof el.props?.className === 'string' && el.props.className.includes('sj-badge'))
+  assert.equal(scope().props['data-template-scope'], 'preset')
+  assert.ok(textOf(scope()).includes('当前对局：指定预设「人物志」'))
+  assert.ok(textOf(scope()).includes('全局默认：我的全局模板'))
+  assert.equal(textOf(scopeBadge()), '指定预设')
+  assert.ok(scopeBadge().props.className.includes('sj-badge-accent'))
+  const backButton = buttonByLabel(panel(), '改回跟随全局')
+  assert.equal(backButton.props.disabled, false)
+
+  await backButton.props.onClick()
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const switchCall = calls.filter(call => call.route === 'shujuku/set-game-template').pop()
+  assert.deepEqual(switchCall.args, { gameId: 'g1', mode: 'inherit', presetName: '' })
+  assert.equal(scope().props['data-template-scope'], 'inherit')
+  assert.ok(textOf(scope()).includes('当前对局：跟随全局（我的全局模板）'))
+  assert.equal(textOf(scopeBadge()), '跟随全局')
+  assert.ok(!scopeBadge().props.className.includes('sj-badge-accent'))
+  assert.ok(!elementsOf(panel()).some(el => el.type === 'button' && textOf(el) === '改回跟随全局'))
+  assert.ok(textOf(tree).includes('已切换模板：继承全局'))
   harness.unmount()
 })
 
@@ -2069,6 +2378,8 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   elementsOf(panel()).find(el => el.props?.['aria-label'] === '人物志 表名').props.onChange({ target: { value: '关系人物' } })
   tree = harness.render(render)
   assert.ok(textOf(panel()).includes('未保存'))
+  assert.ok(textOf(elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'template')).includes('未保存'))
+  assert.ok(textOf(elementsOf(tree).find(el => el.props?.['data-unsaved-banner'] === '1')).includes('有未保存的修改：模板'))
   elementsOf(panel()).find(el => el.props?.['aria-label'] === '字段 1 名称').props.onChange({ target: { value: '名字' } })
   tree = harness.render(render)
   buttonByLabel(panel(), '新增列').props.onClick()
@@ -2131,6 +2442,10 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   ])
   assert.ok(textOf(tree).includes('已把当前模板保存为本局覆盖'))
   assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
+  const savedScope = elementsOf(panel()).find(el => el.props?.['data-template-scope'])
+  assert.equal(savedScope.props['data-template-scope'], 'override')
+  assert.ok(textOf(savedScope).includes('当前对局：本局单独覆盖'))
+  assert.ok(textOf(savedScope).includes('已覆盖'))
 
   // 另存为全局预设：带名称提交，不改变当前表单
   elementsOf(panel()).find(el => el.props?.placeholder === '例如：带人物志模板').props.onChange({ target: { value: '我的模板' } })
@@ -2154,6 +2469,7 @@ test('client.js Panel 模板页签：结构化表单编辑自定义表、字段�
   tree = harness.render(render)
   assert.equal(elementsOf(panel()).find(el => el.props?.['aria-label'] === '关系人物 表名').props.value, '关系人物')
   assert.ok(!textOf(panel()).includes('有未保存的修改'))
+  assert.equal(elementsOf(tree).find(el => el.props?.['data-unsaved-banner'] === '1'), undefined)
   harness.unmount()
 })
 
