@@ -14,7 +14,8 @@ window.__ModuleLoader__.load({
       { id: 'template', label: '模板' },
       { id: 'update', label: '更新配置' },
       { id: 'locks', label: '表格锁定' },
-      { id: 'settings', label: '偏好设置' },
+      { id: 'settings', label: '设置' },
+      { id: 'logs', label: '调试日志' },
     ]
     const DEFAULT_TEMPLATE_COLUMNS = {
       chronicle: [['time_span', '时间跨度'], ['location', '地点'], ['chronicle_text', '纪要正文'], ['summary', '概览'], ['code_index', '编码索引']],
@@ -175,11 +176,8 @@ window.__ModuleLoader__.load({
 .sj-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
 .sj-check-row label { display: inline-flex; align-items: center; gap: 4px; }
 .sj-check-row input { accent-color: var(--sj-accent); margin: 0; }
-.sj-logs { margin-top: 2px; border-top: 1px solid var(--sj-border); padding-top: 8px; }
 .sj-logs-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-.sj-linkbtn { appearance: none; border: 0; background: transparent; color: var(--sj-muted); font: inherit; font-size: 12px; cursor: pointer; padding: 2px 0; text-align: left; }
-.sj-linkbtn:hover { color: var(--sj-ink); }
-.sj-log-list { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; max-height: 260px; overflow-y: auto; }
+.sj-log-list { display: flex; flex-direction: column; gap: 3px; }
 .sj-log-item { padding: 4px 6px; border-radius: 6px; background: var(--sj-surface); border: 1px solid var(--sj-border); font-size: 11px; }
 .sj-log-summary { cursor: pointer; white-space: pre-wrap; word-break: break-word; }
 .sj-log-error .sj-log-summary { color: var(--sj-error); }
@@ -241,7 +239,6 @@ window.__ModuleLoader__.load({
       const [charactersDraft, setCharactersDraft] = React.useState(null)
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
-      const [logsOpen, setLogsOpen] = React.useState(false)
       const [logsBusy, setLogsBusy] = React.useState(false)
       const [resetting, setResetting] = React.useState(false)
       const [confirmReset, setConfirmReset] = React.useState(false)
@@ -284,6 +281,7 @@ window.__ModuleLoader__.load({
       const [updateBusy, setUpdateBusy] = React.useState(false)
       const [updateEditing, setUpdateEditing] = React.useState(false)
       const [activeTab, setActiveTab] = React.useState('notes')
+      const logsOpen = activeTab === 'logs'
 
       React.useEffect(() => {
         mountedRef.current = true
@@ -468,7 +466,7 @@ window.__ModuleLoader__.load({
           if (!allowed) loadCompactionSettings()
           if (mountedRef.current && allowed) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           if (allowed) loadLogs()
         } finally {
@@ -490,7 +488,6 @@ window.__ModuleLoader__.load({
         setError('')
         setView(null)
         setLogs([])
-        setLogsOpen(false)
         setConfirmReset(false)
         setDeletingCode(null)
         setDeleting(false)
@@ -646,7 +643,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -858,7 +855,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -912,7 +909,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1000,7 +997,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1061,7 +1058,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1096,7 +1093,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1122,7 +1119,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1150,7 +1147,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1199,7 +1196,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1231,7 +1228,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1261,7 +1258,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         } finally {
@@ -1540,7 +1537,7 @@ window.__ModuleLoader__.load({
           loadInjectionSettings()
           loadClassicSettings()
           loadTemplates()
-          if (logsOpen) loadLogs()
+          if (activeTab === 'logs') loadLogs()
         }
         return allowed
       }
@@ -1599,13 +1596,7 @@ window.__ModuleLoader__.load({
         loadInjectionSettings()
         loadClassicSettings()
         loadTemplates()
-        if (logsOpen) loadLogs()
-      }
-
-      const toggleLogs = () => {
-        const next = !logsOpen
-        setLogsOpen(next)
-        if (next) loadLogs()
+        if (activeTab === 'logs') loadLogs()
       }
 
       const copyLogs = async () => {
@@ -1754,7 +1745,7 @@ window.__ModuleLoader__.load({
         } catch (err) {
           if (mountedRef.current) {
             setError(messageOf(err))
-            setLogsOpen(true)
+            setActiveTab('logs')
           }
           await loadLogs()
         }
@@ -1954,6 +1945,36 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sj-head-actions' },
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
+              disabled: !gameId || loading || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset,
+              onClick: onRefresh,
+            }, '刷新'))),
+        error ? h('div', { className: 'sj-box sj-error' }, error) : null,
+        notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
+        view?.classicMigration?.needed
+          ? h('div', { className: 'sj-box sj-confirm' },
+              h('div', null, `当前有 ${view.classicMigration.overflowRows} 条较早纪要超出经典窗口 ${view.classicMigration.recentChronicleRows} 条。首次使用固定经典模式需分 ${view.classicMigration.batches} 批调用后台模型补全大总结，并隐藏这些已归纳纪要；最近窗口内的纪要保持可见。`),
+              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
+                h('button', {
+                  type: 'button', className: 'sj-btn sj-btn-small', disabled: backfillBusy || summarizing || resetting || deleting || saving || busyAfter,
+                  onClick: onBackfillClassic,
+                }, backfillBusy ? '正在补全…' : `确认补全大总结（${view.classicMigration.batches} 批）`)))
+          : null,
+        h('div', { className: 'sj-tabs', role: 'tablist', 'aria-label': '数据库页签' },
+          PANEL_TABS.map(tab => h('button', {
+            key: tab.id, type: 'button', role: 'tab', 'data-tab': tab.id,
+            'aria-selected': activeTab === tab.id ? 'true' : 'false',
+            className: `sj-tab${activeTab === tab.id ? ' sj-tab-active' : ''}`,
+            onClick: () => {
+              setActiveTab(tab.id)
+              if (tab.id === 'logs') loadLogs()
+            },
+          }, tab.label))),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'settings', role: 'tabpanel', style: { display: activeTab === 'settings' ? 'flex' : 'none' } },
+        h('div', { className: 'sj-inject', 'data-settings-actions': '1' },
+          h('div', { className: 'sj-inject-title' }, '数据管理'),
+          h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start', flexWrap: 'wrap' } },
+            h('button', {
+              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !view || loading || !!editing,
               onClick: copyData,
             }, '复制数据'),
@@ -1969,11 +1990,6 @@ window.__ModuleLoader__.load({
             }, '导入表格'),
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
-              disabled: !gameId || loading || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset,
-              onClick: onRefresh,
-            }, '刷新'),
-            h('button', {
-              type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain',
               disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || !hasProgress || busyAfter,
               onClick: requestReset,
             }, resetting && confirmReset !== 'database' ? '正在重置…' : '重置本局纪要'),
@@ -1986,39 +2002,20 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'sj-btn',
               disabled: !gameId || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
               onClick: onSummarize,
-            }, summarizing ? '正在整理…' : '整理数据'))),
-        error ? h('div', { className: 'sj-box sj-error' }, error) : null,
-        notice ? h('div', { className: 'sj-box sj-notice' }, notice) : null,
-        confirmReset
-          ? h('div', { className: 'sj-box sj-confirm' },
-              h('div', null, confirmReset === 'database'
-                ? '将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、每轮自动整理设置、经典窗口与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
-                : '将清空本局当前剧情线的全部纪要、大总结、隐藏状态和整理进度，之后可重新整理生成。聊天正文、其它对局、其它分支与窗口设置不受影响；清空后旧纪要不可恢复。'),
-              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
-                h('button', {
-                  type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
-                }, '取消'),
+            }, summarizing ? '正在整理…' : '整理数据')),
+          confirmReset
+            ? h('div', { className: 'sj-box sj-confirm' },
+                h('div', null, confirmReset === 'database'
+                  ? '将清空本局当前剧情线的全部表格、大总结、隐藏状态与时间记录（包括代码计时基线、时间记录和年龄锚点），之后可重新整理全部可见剧情。聊天正文、其它对局、其它分支、每轮自动整理设置、经典窗口与按人物卡的附带设置不受影响；清空后旧数据不可恢复。'
+                  : '将清空本局当前剧情线的全部纪要、大总结、隐藏状态和整理进度，之后可重新整理生成。聊天正文、其它对局、其它分支与窗口设置不受影响；清空后旧纪要不可恢复。'),
+                h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
                   h('button', {
-                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
-                  }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
-          : null,
-        view?.classicMigration?.needed
-          ? h('div', { className: 'sj-box sj-confirm' },
-              h('div', null, `当前有 ${view.classicMigration.overflowRows} 条较早纪要超出经典窗口 ${view.classicMigration.recentChronicleRows} 条。首次使用固定经典模式需分 ${view.classicMigration.batches} 批调用后台模型补全大总结，并隐藏这些已归纳纪要；最近窗口内的纪要保持可见。`),
-              h('div', { className: 'sj-actions', style: { marginTop: '8px' } },
-                h('button', {
-                  type: 'button', className: 'sj-btn sj-btn-small', disabled: backfillBusy || summarizing || resetting || deleting || saving || busyAfter,
-                  onClick: onBackfillClassic,
-                }, backfillBusy ? '正在补全…' : `确认补全大总结（${view.classicMigration.batches} 批）`)))
-          : null,
-        h('div', { className: 'sj-tabs', role: 'tablist', 'aria-label': '数据库页签' },
-          PANEL_TABS.map(tab => h('button', {
-            key: tab.id, type: 'button', role: 'tab', 'data-tab': tab.id,
-            'aria-selected': activeTab === tab.id ? 'true' : 'false',
-            className: `sj-tab${activeTab === tab.id ? ' sj-tab-active' : ''}`,
-            onClick: () => setActiveTab(tab.id),
-          }, tab.label))),
-        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'settings', role: 'tabpanel', style: { display: activeTab === 'settings' ? 'flex' : 'none' } },
+                    type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: resetting, onClick: cancelReset,
+                  }, '取消'),
+                    h('button', {
+                      type: 'button', className: 'sj-btn sj-btn-small sj-btn-danger', disabled: resetting, onClick: onReset,
+                    }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
+            : null),
         compactionControls,
         h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
@@ -2699,8 +2696,8 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'sj-empty' }, '读取中…')
           : rows.length === 0
             ? h('div', { className: 'sj-empty' }, coveredThrough > 0
-                ? `本局纪要已清空，整理进度${coveredFloor > 0 ? `保留至第 ${coveredFloor} 楼` : '已保留'}。如需重新整理，请使用「重置本局纪要」。`
-                : '还没有纪要。点击「整理数据」，按当前剧情生成。')
+                ? `本局纪要已清空，整理进度${coveredFloor > 0 ? `保留至第 ${coveredFloor} 楼` : '已保留'}。如需重新整理，请到「设置」页使用「重置本局纪要」。`
+                : '还没有纪要。请在「设置」页点击「整理数据」，按当前剧情生成。')
             : h('div', { className: 'sj-list' }, rows.map(row => {
                 const isEditing = editing === row.code_index && !!draft
                 return h('div', { className: 'sj-card', key: row.code_index },
@@ -2753,14 +2750,11 @@ window.__ModuleLoader__.load({
                           : null))
               })),
         ),
-        h('div', { className: 'sj-logs' },
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'logs', role: 'tabpanel', style: { display: logsOpen ? 'flex' : 'none' } },
+        h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-logs-head' },
-            h('button', {
-              type: 'button', className: 'sj-linkbtn', 'aria-expanded': logsOpen ? 'true' : 'false',
-              onClick: toggleLogs,
-            }, `${logsOpen ? '收起' : '展开'}调试日志（${logs.length}）`),
-            logsOpen
-              ? h('div', { className: 'sj-actions' },
+            h('div', { className: 'sj-inject-title' }, `调试日志（${logs.length}）`),
+            h('div', { className: 'sj-actions' },
                   h('button', {
                     type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: logsBusy,
                     onClick: loadLogs,
@@ -2768,20 +2762,18 @@ window.__ModuleLoader__.load({
                   h('button', {
                     type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: !logs.length,
                     onClick: copyLogs,
-                  }, '复制日志'))
-              : null),
-          logsOpen
-            ? h('div', { className: 'sj-log-list' },
-                logs.length === 0
-                  ? h('div', { className: 'sj-empty' }, '暂无日志。')
-                  : logs.slice().reverse().map(entry => h('details', {
-                      className: `sj-log-item sj-log-${entry.level || 'info'}`,
-                      key: entry.seq,
-                    },
-                      h('summary', { className: 'sj-log-summary' },
-                        `[${formatLogTime(entry)}] [${entry.level || 'info'}] ${entry.stage || ''}: ${entry.message || ''}`),
-                      entry.detail ? h('pre', { className: 'sj-log-detail' }, entry.detail) : null)))
-            : null))
+                  }, '复制日志'))),
+          logs.length === 0
+            ? h('div', { className: 'sj-empty' }, '暂无日志。')
+            : h('div', { className: 'sj-log-list' },
+                logs.slice().reverse().map(entry => h('details', {
+                  className: `sj-log-item sj-log-${entry.level || 'info'}`,
+                  key: entry.seq,
+                },
+                  h('summary', { className: 'sj-log-summary' },
+                    `[${formatLogTime(entry)}] [${entry.level || 'info'}] ${entry.stage || ''}: ${entry.message || ''}`),
+                  entry.detail ? h('pre', { className: 'sj-log-detail' }, entry.detail) : null)))),
+        ))
     }
 
     return {

@@ -421,7 +421,7 @@ function loadPanelModule() {
   return { harness, Panel, window: fakeWindow }
 }
 
-test('client.js Panel：读取失败展示错误并自动展开日志，不崩溃', async () => {
+test('client.js Panel：读取失败展示错误并自动切到调试日志页签，不崩溃', async () => {
   const { harness, Panel } = loadPanelModule()
   const ui = {
     apiVersion: 2,
@@ -441,9 +441,13 @@ test('client.js Panel：读取失败展示错误并自动展开日志，不崩�
   }
   const text = textOf(tree)
   assert.ok(text.includes('读取失败：模拟错误'))
-  assert.ok(text.includes('收起调试日志（1）'))
+  assert.ok(text.includes('调试日志（1）'))
   assert.ok(text.includes('模拟日志错误'))
   assert.ok(!text.includes('读取中…'))
+  const tabs = elementsOf(tree).filter(el => el.props?.role === 'tab')
+  assert.equal(tabs.find(el => el.props['data-tab'] === 'logs').props['aria-selected'], 'true')
+  const logsPanel = elementsOf(tree).find(el => el.props?.['data-tab-panel'] === 'logs')
+  assert.equal(logsPanel.props.style.display, 'flex')
 })
 
 test('client.js Panel：整理失败、保存失败与删除失败时展示错误且保留原数据与可重试状态', async () => {
@@ -1775,9 +1779,11 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
     return harness.React
   })
   const { Panel } = mod.__test
+  const calls = []
   const ui = {
     apiVersion: 2,
     async callHost(route) {
+      calls.push(route)
       if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
@@ -1792,33 +1798,110 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
     tree = harness.render(render)
   }
   const tabsOf = () => elementsOf(tree).filter(el => el.props?.role === 'tab')
-  assert.deepEqual(tabsOf().map(textOf), ['纪要', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '偏好设置'])
-  const panelOf = id => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === id)
-  // 每个页签面板都存在，但同一时间只有一个 display:flex，其余 display:none
-  for (const id of ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.ok(panelOf(id), `应存在面板 ${id}`)
-  assert.equal(panelOf('notes').props.style.display, 'flex')
-  for (const id of ['tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.equal(panelOf(id).props.style.display, 'none')
+  const tabIds = ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings', 'logs']
+  assert.deepEqual(tabsOf().map(textOf), ['纪要', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '设置', '调试日志'])
+  const panelsOf = id => elementsOf(tree).filter(el => el.props?.['data-tab-panel'] === id)
+  // 每个页签面板都存在，但同一时间只有当前页签的面板 display:flex，其余 display:none
+  for (const id of tabIds) assert.ok(panelsOf(id).length > 0, `应存在面板 ${id}`)
+  const assertOnlyVisible = activeId => {
+    for (const id of tabIds) {
+      for (const node of panelsOf(id)) {
+        assert.equal(node.props.style.display, id === activeId ? 'flex' : 'none', `页签 ${activeId} 时面板 ${id} 的显示状态`)
+      }
+    }
+  }
+  assertOnlyVisible('notes')
   assert.equal(tabsOf().find(el => el.props['data-tab'] === 'notes').props['aria-selected'], 'true')
   assert.equal(tabsOf().find(el => el.props['data-tab'] === 'tables').props['aria-selected'], 'false')
 
   // 切到「数据表」：原页签隐藏，新页签显示并标记为选中
   tabsOf().find(el => el.props['data-tab'] === 'tables').props.onClick()
   tree = harness.render(render)
-  assert.equal(panelOf('tables').props.style.display, 'flex')
-  assert.equal(panelOf('notes').props.style.display, 'none')
+  assertOnlyVisible('tables')
   assert.equal(tabsOf().find(el => el.props['data-tab'] === 'tables').props['aria-selected'], 'true')
   assert.equal(tabsOf().find(el => el.props['data-tab'] === 'notes').props['aria-selected'], 'false')
   assert.ok(tabsOf().find(el => el.props['data-tab'] === 'tables').props.className.includes('sj-tab-active'))
 
   // 逐个切到其余页签，确认各自面板可见
-  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'notes']) {
+  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'logs', 'notes']) {
     tabsOf().find(el => el.props['data-tab'] === id).props.onClick()
     tree = harness.render(render)
-    assert.equal(panelOf(id).props.style.display, 'flex', `页签 ${id} 面板应可见`)
-    for (const other of ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) {
-      if (other !== id) assert.equal(panelOf(other).props.style.display, 'none', `页签 ${other} 面板应隐藏`)
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
     }
+    assertOnlyVisible(id)
+    assert.equal(tabsOf().find(el => el.props['data-tab'] === id).props['aria-selected'], 'true')
+    if (id === 'logs') assert.ok(calls.includes('shujuku/logs'), '切到调试日志页签时应读取日志')
   }
+  harness.unmount()
+})
+
+test('client.js Panel 布局：顶栏只保留刷新，数据操作集中在设置页签，调试日志为独立页签', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      calls.push(route)
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [{ seq: 1, at: '2026-12-28T06:00:00.000Z', level: 'info', stage: 'settings', message: '测试日志' }] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const tabsOf = () => elementsOf(tree).filter(el => el.props?.role === 'tab')
+  const panelOf = id => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === id)
+  const head = elementsOf(tree).find(el => el.props?.className === 'sj-head-actions')
+  assert.ok(head, '应存在顶栏操作区')
+  assert.deepEqual(elementsOf(head).filter(el => el.type === 'button').map(textOf), ['刷新'])
+  assert.equal(textOf(tabsOf().find(el => el.props['data-tab'] === 'settings')), '设置')
+  assert.equal(textOf(tabsOf().find(el => el.props['data-tab'] === 'logs')), '调试日志')
+  assert.ok(!textOf(tree).includes('偏好设置'))
+  assert.ok(!textOf(tree).includes('收起调试日志'))
+  assert.ok(!textOf(tree).includes('展开调试日志'))
+
+  // 设置页签默认不显示，但操作都在其中；重置二次确认紧跟这些按钮。
+  assert.equal(panelOf('settings').props.style.display, 'none')
+  assert.equal(panelOf('logs').props.style.display, 'none')
+  tabsOf().find(el => el.props['data-tab'] === 'settings').props.onClick()
+  tree = harness.render(render)
+  assert.equal(panelOf('settings').props.style.display, 'flex')
+  assert.equal(panelOf('logs').props.style.display, 'none')
+  const settingsPanel = panelOf('settings')
+  const settingsButtons = elementsOf(settingsPanel).filter(el => el.type === 'button').map(textOf)
+  for (const label of ['复制数据', '下载数据', '导入表格', '重置本局纪要', '重置数据库', '整理数据']) {
+    assert.ok(settingsButtons.includes(label), `设置页签应包含按钮 ${label}`)
+  }
+  assert.ok(!settingsButtons.includes('刷新'))
+  buttonByLabel(settingsPanel, '重置数据库').props.onClick()
+  tree = harness.render(render)
+  assert.ok(textOf(panelOf('settings')).includes('确认重置数据库'))
+  buttonByLabel(panelOf('settings'), '取消').props.onClick()
+  tree = harness.render(render)
+  assert.ok(!textOf(panelOf('settings')).includes('确认重置数据库'))
+
+  // 调试日志页签：点开后才显示日志列表，并主动读取一次日志。
+  const beforeLogs = calls.filter(route => route === 'shujuku/logs').length
+  tabsOf().find(el => el.props['data-tab'] === 'logs').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  assert.equal(panelOf('logs').props.style.display, 'flex')
+  assert.equal(panelOf('settings').props.style.display, 'none')
+  assert.ok(calls.filter(route => route === 'shujuku/logs').length > beforeLogs)
+  const logsText = textOf(panelOf('logs'))
+  assert.ok(logsText.includes('调试日志（1）'))
+  assert.ok(logsText.includes('测试日志'))
   harness.unmount()
 })
 
