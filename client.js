@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'chronicle'
     const PANEL_TABS = [
       { id: 'notes', label: '纪要' },
+      { id: 'receipts', label: '记忆账单' },
       { id: 'tables', label: '数据表' },
       { id: 'custom', label: '自定义表' },
       { id: 'template', label: '模板' },
@@ -273,6 +274,113 @@ window.__ModuleLoader__.load({
       const head = `[${formatLogTime(entry)}] [${entry?.level || 'info'}] ${entry?.stage || ''}: ${entry?.message || ''}`
       return entry?.detail ? `${head}\n${entry.detail}` : head
     }
+    const RECEIPT_TABLE_LABELS = {
+      globalState: '全局数据表',
+      protagonist: '主角信息表',
+      options: '选项表',
+      protagonistSkills: '主角技能表',
+      inventory: '背包物品表',
+      quests: '任务与事件表',
+      importantCharacters: '重要角色表',
+    }
+    const receiptTableLabel = key => RECEIPT_TABLE_LABELS[key] || String(key || '未知表')
+    const LLM_FALLBACK_REASON_LABELS = {
+      timeout: '模型调用超时',
+      aborted: '调用已取消',
+      model_call_failed: '模型调用失败',
+      missing_recall_tag: '输出缺少召回标签',
+      no_valid_codes: '输出中没有有效的纪要编码',
+      host_run_task_unavailable: '宿主不支持后台模型调用',
+      invalid_recall_tags: '输出召回格式不合法',
+      invalid_recall_content: '输出召回格式不合法',
+      invalid_recall_item: '输出召回条目格式不合法',
+      too_many_codes: '选中条数超过上限',
+      unknown_code: '选中了不存在的纪要编码',
+      duplicate_code: '选中了重复的纪要编码',
+      strategy_read_failed: '读取本局记忆策略失败',
+    }
+    const receiptListText = list => (Array.isArray(list) && list.length > 0 ? list.join('、') : '无')
+    const receiptRowEntries = (keys, rows, labelOf = value => String(value)) => {
+      const list = Array.isArray(keys) ? keys : []
+      if (list.length === 0) return '无'
+      const rowMap = rows && typeof rows === 'object' ? rows : {}
+      return list.map(key => `${labelOf(key)}${Number.isFinite(rowMap[key]) ? ` ${rowMap[key]} 行` : ''}`).join('、')
+    }
+    const formatReceiptSummary = entry => {
+      const budget = entry?.budget || {}
+      const omitted = entry?.omissions?.budget || {}
+      const usedChars = Number.isFinite(budget.usedChars) ? budget.usedChars : 0
+      const usedSections = Number.isFinite(budget.usedSections) ? budget.usedSections : 0
+      const maxSections = Number.isFinite(budget.maxSections) ? budget.maxSections : '-'
+      const maxPer = Number.isFinite(budget.maxCharsPerSection) ? budget.maxCharsPerSection : '-'
+      const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
+      const parts = [
+        formatLogTime({ at: entry?.recordedAt }),
+        entry?.fallback?.reason === 'strategy_read_failed'
+          ? '记忆策略读取失败 → 回退经典'
+          : (entry?.fallback?.from === 'llm' && entry?.strategy === 'classic'
+              ? 'LLM 逻辑召回 → 回退经典'
+              : (entry?.strategyLabel || entry?.strategy || '未知策略')),
+        `共 ${usedChars} 字 / 总容量 ${maxTotal} 字`,
+        `${usedSections}/${maxSections} 段（单段上限 ${maxPer} 字）`,
+      ]
+      if (omitted.sections > 0) parts.push(`预算省略 ${omitted.sections} 段/${omitted.chars || 0} 字`)
+      return parts.join(' · ')
+    }
+    const formatReceiptLines = entry => {
+      const sources = entry?.sources || {}
+      const tables = sources.tables || {}
+      const customTables = sources.customTables || {}
+      const chronicle = sources.chronicle || {}
+      const summaries = sources.bigSummaries || {}
+      const characters = sources.characters || {}
+      const policy = entry?.omissions?.policy || {}
+      const omitted = entry?.omissions?.budget || {}
+      const budget = entry?.budget || {}
+      const disabledTables = receiptListText((Array.isArray(policy.disabledTables) ? policy.disabledTables : []).map(receiptTableLabel))
+      const templateInactive = receiptListText((Array.isArray(policy.templateInactiveTables) ? policy.templateInactiveTables : []).map(receiptTableLabel))
+      const usedChars = Number.isFinite(budget.usedChars) ? budget.usedChars : 0
+      const usedSections = Number.isFinite(budget.usedSections) ? budget.usedSections : 0
+      const maxSections = Number.isFinite(budget.maxSections) ? budget.maxSections : '-'
+      const maxPer = Number.isFinite(budget.maxCharsPerSection) ? budget.maxCharsPerSection : '-'
+      const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
+      const excludedBigSummaries = Number.isFinite(policy.excludedBigSummaries) && policy.excludedBigSummaries > 0
+        ? `；不注入大总结 ${policy.excludedBigSummaries} 条`
+        : ''
+      const lines = [
+        `预算：实际 ${usedSections} 段 / ${usedChars} 字；上限 ${maxSections} 段、单段 ${maxPer} 字（总容量 ${maxTotal} 字）`,
+        `数据表：${receiptRowEntries(tables.injected, tables.rows, receiptTableLabel)}；自定义表：${receiptRowEntries(customTables.injected, customTables.rows)}`,
+        `纪要：注入 ${chronicle.injected ?? 0} / 共 ${chronicle.total ?? 0} 条（已归纳未注入 ${chronicle.excludedConsolidated ?? 0} 条）`,
+        `大总结：注入 ${summaries.injected ?? 0} / 共 ${summaries.total ?? 0} 条；重要角色：索引${characters.indexInjected ? `已注入（${characters.injectedRows ?? '-'} 行）` : '未注入'}，命中 ${receiptListText(characters.matched)}（共 ${characters.total ?? 0} 名）`,
+        `策略排除：已归纳纪要 ${policy.consolidatedChronicleRows ?? chronicle.excludedConsolidated ?? 0} 条${excludedBigSummaries}；人物卡关闭的表：${disabledTables}；模板未启用的表：${templateInactive}`,
+        `预算省略：${omitted.sections ?? 0} 段 / ${omitted.chars ?? 0} 字`,
+      ]
+      if (entry?.requestedStrategy === 'llm' || entry?.llmRecall) {
+        const llm = entry.llmRecall || {}
+        const selected = Array.isArray(llm.selected) && llm.selected.length > 0
+          ? llm.selected.map(item => `${item.code}${item.reason ? `(${item.reason})` : ''}`).join('、')
+          : (llm.status === 'ok'
+              ? (llm.reason === 'empty_catalog'
+                  ? '无（没有纪要）'
+                  : (llm.reason === 'chronicle_disabled'
+                      ? '无（纪要表未启用）'
+                      : (llm.reason === 'template_read_failed' ? '无（模板读取失败）' : '无（合法空清单）')))
+              : '无')
+        const fallbackReason = entry?.fallback?.reason
+          ? (LLM_FALLBACK_REASON_LABELS[entry.fallback.reason] || entry.fallback.reason)
+          : ''
+        const recallStatus = llm.status === 'ok'
+          ? (llm.reason === 'chronicle_disabled'
+              ? '已跳过（纪要表未启用）'
+              : (llm.reason === 'template_read_failed' ? '已跳过（模板读取失败）' : '成功'))
+          : '失败'
+        lines.push(`LLM 召回：${recallStatus}；候选 ${llm.candidateCount ?? 0} 条 / 目录 ${llm.catalogChars ?? 0} 字；耗时 ${llm.elapsedMs ?? 0} ms；选中：${selected}${fallbackReason ? `；回退经典：${fallbackReason}` : ''}`)
+      }
+      if (entry?.fallback?.reason === 'strategy_read_failed') {
+        lines.push('策略回退：读取本局记忆策略失败，已回退经典完整注入。')
+      }
+      return lines
+    }
 
     function makeDraft(row) {
       return {
@@ -285,6 +393,12 @@ window.__ModuleLoader__.load({
 
     function Panel({ ui, gameId }) {
       const mountedRef = React.useRef(true)
+      const receiptsRequestRef = React.useRef(0)
+      const settingsRequestRef = React.useRef(0)
+      const strategySaveRequestRef = React.useRef(0)
+      const settingsMutationRef = React.useRef(0)
+      const gameIdRef = React.useRef(gameId)
+      gameIdRef.current = gameId
       const callRead = React.useCallback(async (path, args) => {
         for (let attempt = 0; ; attempt += 1) {
           try {
@@ -312,6 +426,9 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false)
       const [logs, setLogs] = React.useState([])
       const [logsBusy, setLogsBusy] = React.useState(false)
+      const [receipts, setReceipts] = React.useState([])
+      const [receiptsBusy, setReceiptsBusy] = React.useState(false)
+      const [receiptsError, setReceiptsError] = React.useState('')
       const [logQuery, setLogQuery] = React.useState('')
       const [logLevel, setLogLevel] = React.useState('all')
       const [resetting, setResetting] = React.useState(false)
@@ -319,6 +436,9 @@ window.__ModuleLoader__.load({
       const [deletingCode, setDeletingCode] = React.useState(null)
       const [deleting, setDeleting] = React.useState(false)
       const [autoSummarize, setAutoSummarize] = React.useState(false)
+      const [memoryStrategy, setMemoryStrategy] = React.useState('classic')
+      const [strategyBusy, setStrategyBusy] = React.useState(false)
+      const [strategyLoaded, setStrategyLoaded] = React.useState(false)
       const [autoLoaded, setAutoLoaded] = React.useState(false)
       const [autoBusy, setAutoBusy] = React.useState(false)
       const [timeEditTurn, setTimeEditTurn] = React.useState(null)
@@ -374,22 +494,61 @@ window.__ModuleLoader__.load({
         }
       }, [callRead, gameId])
 
+      const loadReceipts = React.useCallback(async () => {
+        const requestId = ++receiptsRequestRef.current
+        const requestedGameId = gameId
+        if (!requestedGameId) {
+          if (mountedRef.current) {
+            setReceipts([])
+            setReceiptsError('')
+            setReceiptsBusy(false)
+          }
+          return
+        }
+        setReceiptsBusy(true)
+        setReceiptsError('')
+        try {
+          const result = await callRead('memory-receipts', { gameId: requestedGameId, limit: 50 })
+          if (mountedRef.current && receiptsRequestRef.current === requestId) {
+            setReceipts(Array.isArray(result?.entries) ? result.entries : [])
+          }
+        } catch (error) {
+          // 账单读取失败不打断面板主流程，但要在账单页签里明确告诉玩家。
+          if (mountedRef.current && receiptsRequestRef.current === requestId) setReceiptsError(messageOf(error))
+        } finally {
+          if (mountedRef.current && receiptsRequestRef.current === requestId) setReceiptsBusy(false)
+        }
+      }, [callRead, gameId])
+
+      React.useEffect(() => {
+        if (activeTab === 'receipts') loadReceipts()
+      }, [activeTab, loadReceipts])
+
       const loadSettings = React.useCallback(async () => {
-        if (!gameId) {
+        const requestId = ++settingsRequestRef.current
+        const mutationVersion = settingsMutationRef.current
+        const requestedGameId = gameId
+        if (!requestedGameId) {
           if (mountedRef.current) {
             setAutoSummarize(false)
             setAutoLoaded(false)
+            setMemoryStrategy('classic')
+            setStrategyLoaded(false)
           }
           return
         }
         try {
           const result = await callRead('settings', { gameId })
-          if (mountedRef.current) {
-            setAutoSummarize(result?.autoSummarize === true)
-            setAutoLoaded(true)
-          }
+          if (!mountedRef.current || settingsRequestRef.current !== requestId || gameIdRef.current !== requestedGameId || settingsMutationRef.current !== mutationVersion) return
+          setAutoSummarize(result?.autoSummarize === true)
+          setMemoryStrategy(result?.memoryStrategy === 'llm' ? 'llm' : 'classic')
+          setAutoLoaded(true)
+          setStrategyLoaded(true)
         } catch {
-          if (mountedRef.current) setAutoLoaded(false)
+          if (mountedRef.current && settingsRequestRef.current === requestId && gameIdRef.current === requestedGameId && settingsMutationRef.current === mutationVersion) {
+            setAutoLoaded(false)
+            setStrategyLoaded(false)
+          }
         }
       }, [callRead, gameId])
 
@@ -534,12 +693,22 @@ window.__ModuleLoader__.load({
         setError('')
         setView(null)
         setLogs([])
+        setActiveTab('notes')
+        setReceipts([])
+        setReceiptsBusy(false)
+        setReceiptsError('')
+        receiptsRequestRef.current += 1
         setLogQuery('')
         setLogLevel('all')
         setConfirmReset(false)
         setDeletingCode(null)
         setDeleting(false)
         setAutoSummarize(false)
+        setMemoryStrategy('classic')
+        setStrategyBusy(false)
+        setStrategyLoaded(false)
+        settingsRequestRef.current += 1
+        strategySaveRequestRef.current += 1
         setAutoLoaded(false)
         setAutoBusy(false)
         setTimeEditTurn(null)
@@ -1208,6 +1377,39 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const onChangeMemoryStrategy = async event => {
+        if (!gameId || strategyBusy || !strategyLoaded) return
+        const requestedGameId = gameId
+        const next = event?.target?.value === 'llm' ? 'llm' : 'classic'
+        if (next === memoryStrategy) return
+        const saveId = ++strategySaveRequestRef.current
+        settingsMutationRef.current += 1
+        // 保存策略期间到达的旧 settings 读取结果不能再覆盖本次选择。
+        settingsRequestRef.current += 1
+        setStrategyBusy(true)
+        setError('')
+        setNotice('')
+        try {
+          const result = await call(ui, 'set-memory-strategy', { gameId: requestedGameId, strategy: next })
+          if (!mountedRef.current || gameIdRef.current !== requestedGameId || strategySaveRequestRef.current !== saveId) return
+          const actual = result?.memoryStrategy === 'llm' ? 'llm' : 'classic'
+          setMemoryStrategy(actual)
+          setNotice(actual === 'llm' ? '本局已切换为 LLM 逻辑召回。' : '本局已切换为经典表格记忆。')
+          loadLogs()
+        } catch (err) {
+          if (mountedRef.current && gameIdRef.current === requestedGameId && strategySaveRequestRef.current === saveId) {
+            setError(messageOf(err))
+            setActiveTab('logs')
+          }
+          if (gameIdRef.current === requestedGameId) await loadLogs()
+        } finally {
+          // 保存期间新发出的 settings 读取也一并视为旧快照，避免覆盖保存后的策略显示。
+          settingsMutationRef.current += 1
+          if (mountedRef.current && gameIdRef.current === requestedGameId && strategySaveRequestRef.current === saveId) {
+            setStrategyBusy(false)
+          }
+        }
+      }
       const onSaveClassicSettings = async () => {
         if (classicBusy) return
         const recentText = String(classicDrafts.recentChronicleRows ?? '').trim()
@@ -1582,8 +1784,9 @@ window.__ModuleLoader__.load({
       })
 
       const onRefresh = () => {
-        if (!gameId || loading || summarizing || saving || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
+        if (!gameId || loading || summarizing || saving || strategyBusy || resetting || deleting || !!editing || confirmReset || !!deletingCode) return
         load({ silent: true })
+        loadSettings()
         loadLogs()
         loadClassicSettings()
         loadCompactionSettings()
@@ -1968,7 +2171,7 @@ window.__ModuleLoader__.load({
                   type: 'button', role: 'switch', 'aria-label': '总开关',
                   'aria-checked': compactionSettings.masterEnabled === true ? 'true' : 'false',
                   className: `sj-switch${compactionSettings.masterEnabled === true ? ' sj-switch-on' : ''}`,
-                  'data-compaction-master': '1', disabled: compactionBusy, onClick: onToggleCompactionMaster,
+                  'data-compaction-master': '1', disabled: compactionBusy || strategyBusy, onClick: onToggleCompactionMaster,
                 }, h('span', { className: 'sj-switch-thumb' }))),
               h('div', { className: 'sj-switch-desc' }, compactionSettings.masterEnabled
                 ? '总开关已开启。新创建的对局默认开启本局接管；已有对局沿用各自的本局开关。'
@@ -1980,7 +2183,7 @@ window.__ModuleLoader__.load({
                   type: 'button', role: 'switch', 'aria-label': '本局接管',
                   'aria-checked': compactionSettings.gameSetting === true ? 'true' : 'false',
                   className: `sj-switch${compactionSettings.gameSetting === true ? ' sj-switch-on' : ''}`,
-                  'data-compaction-game': '1', disabled: compactionBusy || !gameId, onClick: onToggleGameCompaction,
+                  'data-compaction-game': '1', disabled: compactionBusy || strategyBusy || !gameId, onClick: onToggleGameCompaction,
                 }, h('span', { className: 'sj-switch-thumb' }))),
               h('div', { className: 'sj-switch-desc' }, '控制本局是否由数据库接管。关闭后本局不整理、不注入，已有数据保留。')),
             !gameId ? h('div', { className: 'sj-inject-hint' }, '请先打开一局对局后再设置本局开关。') : null,
@@ -2093,6 +2296,26 @@ window.__ModuleLoader__.load({
                     }, resetting ? '正在重置…' : (confirmReset === 'database' ? '确认重置数据库' : '确认重置'))))
             : null),
         compactionControls,
+        h('div', { className: 'sj-inject' },
+          h('div', { className: 'sj-inject-title' }, '记忆策略'),
+          h('div', { className: 'sj-inject-hint' }, '按当前对局保存，新对局默认经典表格记忆。切换策略不会修改纪要与大总结数据，可随时切回。'),
+          h('label', { className: 'sj-field' },
+            h('span', { className: 'sj-label' }, '当前对局策略'),
+            h('select', {
+              className: 'sj-input', 'aria-label': '记忆策略', 'data-memory-strategy': 'select',
+              disabled: !gameId || !strategyLoaded || strategyBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
+              value: memoryStrategy,
+              onChange: onChangeMemoryStrategy,
+            },
+              h('option', { value: 'classic' }, '经典表格记忆'),
+              h('option', { value: 'llm' }, 'LLM 逻辑召回'))),
+          h('div', { className: 'sj-inject-hint' }, strategyBusy
+            ? '正在保存策略…'
+            : !strategyLoaded
+              ? '尚未读取到当前策略，请刷新重试。'
+              : memoryStrategy === 'llm'
+                ? '当前：LLM 逻辑召回。每轮正文前调用一次 DSH 酒馆默认模型，从全部纪要中选取相关条目；不注入大总结，失败时回退经典完整注入。'
+                : '当前：经典表格记忆。按现有规则注入未归纳纪要、大总结与其它数据。')),
         h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
           h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。开启总开关与本局接管后本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),
@@ -2438,6 +2661,29 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'sj-global-value', style: { whiteSpace: 'pre-wrap' } }, row.summary_text)))
                 : h('div', { className: 'sj-global-empty' }, '尚无大总结。'))
           : null,
+        ),
+        h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'receipts', role: 'tabpanel', style: { display: activeTab === 'receipts' ? 'flex' : 'none' } },
+          h('div', { className: 'sj-global' },
+            h('div', { className: 'sj-global-title' }, '记忆账单（仅本次运行保留）'),
+            h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
+              h('button', {
+                type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: receiptsBusy,
+                onClick: loadReceipts,
+              }, receiptsBusy ? '刷新中…' : '刷新')),
+            receiptsError
+              ? h('div', { className: 'sj-global-empty', style: { gridColumn: '1 / -1' } }, `读取失败：${receiptsError}`)
+              : null,
+            receipts.length > 0
+              ? h('div', { className: 'sj-log-list', style: { gridColumn: '1 / -1' } },
+                  receipts.slice().reverse().map((entry, index) => h('details', {
+                    key: `${entry?.recordedAt || ''}-${entry?.turn ?? ''}-${entry?.storyTurn ?? ''}-${index}`,
+                    className: 'sj-log-item',
+                  },
+                    h('summary', { className: 'sj-log-summary' }, formatReceiptSummary(entry)),
+                    h('div', { className: 'sj-log-detail', style: { whiteSpace: 'pre-wrap' } }, formatReceiptLines(entry).join('\n')))))
+              : receiptsError
+                ? null
+                : h('div', { className: 'sj-global-empty', style: { gridColumn: '1 / -1' } }, receiptsBusy ? '读取中…' : '尚无记忆账单。下次生成正文时会记录。')),
         ),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'tables', role: 'tabpanel', style: { display: activeTab === 'tables' ? 'flex' : 'none' } },
         view && builtinActive('globalState')

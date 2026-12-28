@@ -1734,8 +1734,8 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
     tree = harness.render(render)
   }
   const tabsOf = () => elementsOf(tree).filter(el => el.props?.role === 'tab')
-  const tabIds = ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings', 'logs']
-  assert.deepEqual(tabsOf().map(textOf), ['纪要', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '设置', '调试日志'])
+  const tabIds = ['notes', 'receipts', 'tables', 'custom', 'template', 'update', 'locks', 'settings', 'logs']
+  assert.deepEqual(tabsOf().map(textOf), ['纪要', '记忆账单', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '设置', '调试日志'])
   const panelsOf = id => elementsOf(tree).filter(el => el.props?.['data-tab-panel'] === id)
   // 每个页签面板都存在，但同一时间只有当前页签的面板 display:flex，其余 display:none
   for (const id of tabIds) assert.ok(panelsOf(id).length > 0, `应存在面板 ${id}`)
@@ -1759,7 +1759,7 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
   assert.ok(tabsOf().find(el => el.props['data-tab'] === 'tables').props.className.includes('sj-tab-active'))
 
   // 逐个切到其余页签，确认各自面板可见
-  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'logs', 'notes']) {
+  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'receipts', 'logs', 'notes']) {
     tabsOf().find(el => el.props['data-tab'] === id).props.onClick()
     tree = harness.render(render)
     for (let i = 0; i < 3; i += 1) {
@@ -2600,5 +2600,260 @@ test('client.js Panel：系统表可删除与恢复；被删除的系统表卡�
   assert.ok(saved.args.template.removedBuiltins.includes('inventory'))
   assert.ok(!saved.args.template.sheets.some(sheet => sheet.key === 'globalState' || sheet.key === 'inventory'))
   assert.equal(saved.args.template.sheets.length, 6)
+  harness.unmount()
+})
+
+test('client.js Panel 记忆策略：读取本局策略并在设置页切换保存', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  let currentStrategy = 'llm'
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false, memoryStrategy: currentStrategy }
+      if (route === 'shujuku/set-memory-strategy') {
+        currentStrategy = args?.strategy === 'llm' ? 'llm' : 'classic'
+        return { ok: true, memoryStrategy: currentStrategy }
+      }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'settings').props.onClick()
+  tree = harness.render(render)
+  const selectOf = () => elementsOf(tree).find(el => el.props?.['data-memory-strategy'] === 'select')
+  assert.equal(selectOf().props.value, 'llm')
+  assert.ok(textOf(tree).includes('当前：LLM 逻辑召回'))
+  await selectOf().props.onChange({ target: { value: 'classic' } })
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const saved = calls.find(call => call.route === 'shujuku/set-memory-strategy')
+  assert.ok(saved)
+  assert.deepEqual(saved.args, { gameId: 'g1', strategy: 'classic' })
+  assert.equal(selectOf().props.value, 'classic')
+  assert.ok(textOf(tree).includes('本局已切换为经典表格记忆。'))
+  harness.unmount()
+})
+
+test('client.js Panel 记忆账单：显示 LLM 逻辑召回成功与回退经典详情', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const baseSources = {
+    tables: { injected: [], rows: {} },
+    customTables: { injected: [], rows: {} },
+    characters: { total: 0, indexInjected: false, injectedRows: 0, matched: [] },
+  }
+  const budget = { maxCharsPerSection: 8000, maxSections: 32, maxTotalChars: 256000, usedChars: 100, usedSections: 1 }
+  const success = {
+    recordedAt: '2026-12-28T05:00:00.000Z',
+    requestedStrategy: 'llm',
+    strategy: 'llm',
+    strategyLabel: 'LLM 逻辑召回',
+    budget,
+    sources: {
+      ...baseSources,
+      chronicle: { total: 3, injected: 1, excludedConsolidated: 0 },
+      bigSummaries: { total: 1, injected: 0 },
+    },
+    omissions: {
+      policy: { consolidatedChronicleRows: 0, disabledTables: [], templateInactiveTables: [], excludedBigSummaries: 1 },
+      budget: { sections: 0, chars: 0 },
+    },
+    llmRecall: {
+      status: 'ok', candidateCount: 3, catalogChars: 120, elapsedMs: 450,
+      selected: [{ code: 'AM0001', reason: '茶馆旧事' }],
+    },
+  }
+  const fallbackReceipt = {
+    recordedAt: '2026-12-28T05:01:00.000Z',
+    requestedStrategy: 'llm',
+    strategy: 'classic',
+    strategyLabel: '经典表格记忆',
+    budget,
+    sources: {
+      ...baseSources,
+      chronicle: { total: 3, injected: 1, excludedConsolidated: 2 },
+      bigSummaries: { total: 1, injected: 1 },
+    },
+    omissions: {
+      policy: { consolidatedChronicleRows: 2, disabledTables: [], templateInactiveTables: [] },
+      budget: { sections: 0, chars: 0 },
+    },
+    fallback: { from: 'llm', to: 'classic', reason: 'timeout' },
+    llmRecall: { status: 'failed', candidateCount: 3, catalogChars: 120, elapsedMs: 25000, selected: [], reason: 'timeout' },
+  }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/memory-receipts') return { entries: [success, fallbackReceipt] }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'receipts').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  for (const expected of [
+    'LLM 逻辑召回',
+    'LLM 逻辑召回 → 回退经典',
+    '不注入大总结 1 条',
+    'LLM 召回：成功；候选 3 条 / 目录 120 字；耗时 450 ms；选中：AM0001(茶馆旧事)',
+    'LLM 召回：失败；候选 3 条 / 目录 120 字；耗时 25000 ms；选中：无；回退经典：模型调用超时',
+    '大总结：注入 0 / 共 1 条',
+    '大总结：注入 1 / 共 1 条',
+  ]) {
+    assert.ok(text.includes(expected), `记忆账单应显示：${expected}`)
+  }
+  harness.unmount()
+})
+
+test('client.js Panel 记忆账单：读取失败时显示失败原因，不冒充尚无账单', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/memory-receipts') throw new Error('账单服务暂时不可用')
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'receipts').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  assert.ok(text.includes('读取失败：账单服务暂时不可用'))
+  assert.ok(!text.includes('尚无记忆账单。下次生成正文时会记录。'))
+  harness.unmount()
+})
+
+test('client.js Panel 记忆账单：页签按需读取并展示策略、来源、预算与排除省略', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  const receipt = {
+    recordedAt: '2026-12-28T03:20:00.000Z',
+    strategy: 'classic',
+    strategyLabel: '经典表格记忆',
+    budget: { maxCharsPerSection: 8000, maxSections: 2, maxTotalChars: 16000, usedChars: 7000, usedSections: 2 },
+    sources: {
+      tables: { injected: ['globalState', 'inventory'], rows: { globalState: 1, inventory: 2 } },
+      customTables: { injected: ['地点志'], rows: { 地点志: 3 } },
+      chronicle: { total: 5, injected: 3, excludedConsolidated: 2 },
+      bigSummaries: { total: 1, injected: 1 },
+      characters: { total: 2, indexInjected: true, injectedRows: 2, matched: ['林默'] },
+    },
+    omissions: {
+      policy: { consolidatedChronicleRows: 2, disabledTables: ['protagonistSkills'], templateInactiveTables: ['quests'] },
+      budget: { sections: 1, chars: 1200 },
+    },
+  }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/memory-receipts') return { entries: [receipt] }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  // 默认纪要页不读取账单，切到记忆账单页才按需读取。
+  assert.ok(!calls.some(call => call.route === 'shujuku/memory-receipts'))
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'receipts').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const receiptCall = calls.find(call => call.route === 'shujuku/memory-receipts')
+  assert.ok(receiptCall)
+  assert.deepEqual(receiptCall.args, { gameId: 'g1', limit: 50 })
+  const text = textOf(tree)
+  for (const expected of [
+    '记忆账单（仅本次运行保留）',
+    '经典表格记忆',
+    '共 7000 字 / 总容量 16000 字',
+    '2/2 段（单段上限 8000 字）',
+    '预算省略 1 段/1200 字',
+    '预算：实际 2 段 / 7000 字；上限 2 段、单段 8000 字（总容量 16000 字）',
+    '数据表：全局数据表 1 行、背包物品表 2 行；自定义表：地点志 3 行',
+    '纪要：注入 3 / 共 5 条（已归纳未注入 2 条）',
+    '大总结：注入 1 / 共 1 条；重要角色：索引已注入（2 行），命中 林默（共 2 名）',
+    '策略排除：已归纳纪要 2 条；人物卡关闭的表：主角技能表；模板未启用的表：任务与事件表',
+    '预算省略：1 段 / 1200 字',
+  ]) {
+    assert.ok(text.includes(expected), `记忆账单应显示：${expected}`)
+  }
+  harness.unmount()
+})
+
+test('client.js Panel 记忆策略：设置读取失败时禁用选择并提示未读取，不冒充经典', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') throw new Error('设置读取失败')
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'settings').props.onClick()
+  tree = harness.render(render)
+  const select = elementsOf(tree).find(el => el.props?.['data-memory-strategy'] === 'select')
+  assert.ok(select)
+  assert.equal(select.props.disabled, true)
+  const text = textOf(tree)
+  assert.ok(text.includes('尚未读取到当前策略，请刷新重试。'))
+  assert.ok(!text.includes('当前：经典表格记忆'))
   harness.unmount()
 })
