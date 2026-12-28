@@ -74,7 +74,7 @@ test('记忆来源：保留全部纪要与隐藏标记，经典策略只取当�
   const snapshot = sampleSnapshot({ hiddenRowIds: ['AM0001'] })
   const sources = collectMemorySources(snapshot)
   assert.equal(sources.chronicle.rows.length, 2)
-  assert.deepEqual(sources.chronicle.hiddenRowIds, ['AM0001'])
+  assert.deepEqual(sources.chronicle.consolidatedRowIds, ['AM0001'])
   assert.equal(sources.bigSummaries.length, 1)
 
   const text = buildMemoryView({ snapshot }).chunks.join('\n\n')
@@ -82,6 +82,14 @@ test('记忆来源：保留全部纪要与隐藏标记，经典策略只取当�
   assert.ok(text.includes('第二段正文'))
   assert.ok(text.includes('<大总结>'))
   assert.ok(text.includes('第一阶段已经完整归纳。'))
+
+  // 语义名 consolidatedRowIds 与旧别名 hiddenRowIds 都按已归纳处理；原始行仍全部保留在来源里。
+  const semanticSources = collectMemorySources(sampleSnapshot({ consolidatedRowIds: ['AM0001'] }))
+  assert.equal(semanticSources.chronicle.rows.length, 2)
+  assert.deepEqual(semanticSources.chronicle.consolidatedRowIds, ['AM0001'])
+  const semanticText = buildMemoryView({ snapshot: sampleSnapshot({ consolidatedRowIds: ['AM0001'] }) }).chunks.join('\n\n')
+  assert.ok(!semanticText.includes('第一段正文'))
+  assert.ok(semanticText.includes('第二段正文'))
 })
 
 test('记忆来源：收集的是深冻结副本，后续策略改不到调用方快照', () => {
@@ -141,4 +149,32 @@ test('预算：buildMemoryView 把 maxChars 与 maxSections 透传到打包分�
 
   const fallback = buildMemoryView({ snapshot: longSnapshot, maxSections: 0, maxChars: -1 })
   assert.deepEqual(fallback.chunks, full.chunks)
+})
+
+test('记忆账单：视图附策略、来源用量、预算用量、策略排除与预算省略', () => {
+  const view = buildMemoryView(golden.input)
+  const receipt = view.receipt
+  assert.ok(Object.isFrozen(receipt))
+  assert.equal(receipt.version, 1)
+  assert.equal(receipt.strategy, 'classic')
+  assert.equal(receipt.strategyLabel, '经典表格记忆')
+  assert.deepEqual(receipt.sources.tables.injected, ['globalState', 'protagonist', 'options', 'inventory', 'quests'])
+  assert.deepEqual(receipt.sources.customTables.injected, [])
+  assert.deepEqual(receipt.sources.chronicle, { total: 2, injected: 1, excludedConsolidated: 1 })
+  assert.deepEqual(receipt.sources.bigSummaries, { total: 1, injected: 1 })
+  assert.deepEqual(receipt.sources.characters, { total: 1, indexInjected: true, matched: ['林默（已死亡）'] })
+  assert.deepEqual(receipt.omissions.policy, { consolidatedChronicleRows: 1, disabledTables: ['protagonistSkills'] })
+  assert.equal(receipt.budget.maxChars, MAX_INJECTION_CHARS)
+  assert.equal(receipt.budget.maxSections, MAX_INJECTION_SECTIONS)
+  assert.equal(receipt.budget.usedSections, golden.expected.chunks.length)
+  assert.equal(receipt.budget.usedChars, golden.expected.chunks.reduce((sum, chunk) => sum + chunk.length, 0))
+  assert.deepEqual(receipt.omissions.budget, { sections: 0, chars: 0 })
+
+  const longSnapshot = { chronicle: { rows: [] }, bigSummaries: [{ row_id: 1, summary_text: '长'.repeat(30000) }] }
+  const full = buildMemoryView({ snapshot: longSnapshot })
+  const limited = buildMemoryView({ snapshot: longSnapshot, maxSections: 2 })
+  assert.equal(limited.receipt.budget.usedSections, 2)
+  assert.equal(limited.receipt.budget.usedChars, limited.chunks.reduce((sum, chunk) => sum + chunk.length, 0))
+  assert.equal(limited.receipt.omissions.budget.sections, full.chunks.length - 2)
+  assert.ok(limited.receipt.omissions.budget.chars > 0)
 })

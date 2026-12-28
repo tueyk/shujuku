@@ -351,7 +351,7 @@ async function waitFor(predicate, message = '等待条件超时', timeoutMs = 15
 
 test('apply 注册处理函数与 turnSection，新对局读取为空', async () => {
   const host = createFakeHost()
-  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
+  assert.deepEqual([...host.handlers.keys()].sort(), ['shujuku/calibrate-time', 'shujuku/classic-backfill', 'shujuku/classic-settings', 'shujuku/delete', 'shujuku/delete-template-preset', 'shujuku/host-status', 'shujuku/injection-settings', 'shujuku/locks', 'shujuku/logs', 'shujuku/memory-receipts', 'shujuku/read', 'shujuku/reset', 'shujuku/reset-database', 'shujuku/restore-tables', 'shujuku/save-locks', 'shujuku/save-template-preset', 'shujuku/set-active-template', 'shujuku/set-auto', 'shujuku/set-classic-settings', 'shujuku/set-game-template', 'shujuku/set-injection', 'shujuku/set-lock', 'shujuku/set-manual-tables', 'shujuku/set-update-settings', 'shujuku/settings', 'shujuku/summarize', 'shujuku/templates', 'shujuku/update', 'shujuku/update-characters', 'shujuku/update-config', 'shujuku/update-custom-table', 'shujuku/update-elapsed', 'shujuku/update-global', 'shujuku/update-inventory', 'shujuku/update-options', 'shujuku/update-protagonist', 'shujuku/update-quests', 'shujuku/update-skills'])
   assert.equal(host.settledHandlers.length, 1)
   assert.equal(host.turnSectionDef.name, 'chronicle')
   assert.equal(host.turnSectionDefs.length, 32)
@@ -4046,4 +4046,70 @@ test('模板删除系统表：removedBuiltins 生效，提示词、提交格式�
   const sectionNoChronicle = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续' })
   assert.ok(!sectionNoChronicle.includes('<记忆回溯>'))
   assert.ok(sectionNoChronicle.includes('# 主角信息表'))
+})
+
+test('每轮记忆账单：经典注入排除已归纳行但来源保留全部纪要，账单按轮覆盖且只保留内存副本', async () => {
+  const host = createFakeHost()
+  await callHost(host, 'set-classic-settings', { patch: { recentChronicleRows: 2, historyRounds: 3 } })
+  host.addTurn('第二轮正文：茶馆见闻。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '第一条概览' }), fields(2, { summary: '第二条概览' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  host.addTurn('第三轮正文：新线索。', 'v1', '继续')
+  host.setRunTask(async input => {
+    const result = await input.tools[0].execute(completeSubmission([fields(3, { summary: '第三条概览' })], {
+      big_summary: '阶段总结一：前两条已归纳。',
+      important_characters: characters(),
+    }))
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return { text: '已提交' }
+  })
+  await callHost(host, 'summarize', { gameId: GAME })
+
+  const view = await callHost(host, 'read', { gameId: GAME })
+  assert.equal(view.rows.length, 3)
+  assert.deepEqual(view.hiddenRowIds, ['AM0001', 'AM0002'])
+  const text = await host.turnSectionDef.text({ gameId: GAME, turn: 4, input: '林默', storyTurn: 4 })
+  assert.ok(!text.includes('第一条概览') && !text.includes('第二条概览'))
+  assert.ok(text.includes('第三条概览'))
+  assert.ok(text.includes('阶段总结一：前两条已归纳。'))
+  assert.ok(text.includes('<已登场角色>') && text.includes('# 重要角色表'))
+
+  // 同一轮多段回调重复读取或重建，账单只保留该轮最新一份。
+  await Promise.all(host.turnSectionDefs.map(def => def.text({ gameId: GAME, turn: 4, input: '林默', storyTurn: 4 })))
+  await host.turnSectionDef.text({ gameId: GAME, turn: 4, input: '林默', storyTurn: 4 })
+  const { entries } = await callHost(host, 'memory-receipts', { gameId: GAME, limit: 50 })
+  assert.equal(entries.length, 1)
+  const receipt = entries[0]
+  assert.equal(receipt.gameId, GAME)
+  assert.equal(receipt.turn, 4)
+  assert.equal(receipt.storyTurn, 4)
+  assert.equal(typeof receipt.recordedAt, 'string')
+  assert.equal(receipt.strategy, 'classic')
+  assert.equal(receipt.strategyLabel, '经典表格记忆')
+  assert.deepEqual(receipt.sources.chronicle, { total: 3, injected: 1, excludedConsolidated: 2 })
+  assert.equal(receipt.sources.bigSummaries.total, 1)
+  assert.equal(receipt.sources.bigSummaries.injected, 1)
+  assert.deepEqual(receipt.sources.tables.injected, ['globalState', 'protagonist', 'options'])
+  assert.deepEqual(receipt.sources.characters.matched, ['林默'])
+  assert.equal(receipt.sources.characters.total, 2)
+  assert.equal(receipt.sources.characters.indexInjected, true)
+  assert.deepEqual(receipt.omissions.policy, { consolidatedChronicleRows: 2, disabledTables: [] })
+  assert.deepEqual(receipt.omissions.budget, { sections: 0, chars: 0 })
+  assert.equal(receipt.budget.maxChars, 8000)
+  assert.equal(receipt.budget.maxSections, 32)
+  assert.equal(receipt.budget.usedSections, 1)
+  assert.equal(receipt.budget.usedChars, text.length)
+
+  // 指定其它对局读不到这一局的账单；返回的是副本，改它不影响服务内记录。
+  assert.deepEqual((await callHost(host, 'memory-receipts', { gameId: 'other' })).entries, [])
+  receipt.sources.chronicle.injected = 999
+  const reread = await callHost(host, 'memory-receipts', { gameId: GAME })
+  assert.equal(reread.entries[0].sources.chronicle.injected, 1)
+
+  // 新账单追加；limit 只取最近几份。
+  await host.turnSectionDef.text({ gameId: GAME, turn: 5, input: '继续' })
+  const after = await callHost(host, 'memory-receipts', { gameId: GAME, limit: 50 })
+  assert.deepEqual(after.entries.map(entry => entry.turn), [4, 5])
+  const latest = await callHost(host, 'memory-receipts', { gameId: GAME, limit: 1 })
+  assert.deepEqual(latest.entries.map(entry => entry.turn), [5])
 })

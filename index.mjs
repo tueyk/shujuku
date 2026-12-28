@@ -73,6 +73,7 @@ export function apply(ctx) {
   registerGatedHandle('set-lock', async args => service.setGameLock(args?.gameId, args))
   registerGatedHandle('save-locks', async args => service.setGameLocks(args?.gameId, args?.locks))
   registerGatedHandle('logs', async args => service.readLogs({ limit: args?.limit }))
+  registerGatedHandle('memory-receipts', async args => service.readMemoryReceipts({ gameId: args?.gameId, limit: args?.limit }))
 
   if (typeof tavern.onTurnSettled === 'function') {
     try {

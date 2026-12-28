@@ -132,6 +132,7 @@ test('client.js Panel 真实渲染：八张表卡片全部渲染，编辑全局�
       calls.push(route)
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/memory-receipts') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -1570,6 +1571,7 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
       if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
       if (route === 'shujuku/read') return structuredClone(fullView())
       if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/memory-receipts') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
       throw new Error(`意外的宿主调用：${route}`)
     },
@@ -1581,12 +1583,12 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
     tree = harness.render(render)
   }
   const tabsOf = () => elementsOf(tree).filter(el => el.props?.role === 'tab')
-  assert.deepEqual(tabsOf().map(textOf), ['纪要', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '偏好设置'])
+  assert.deepEqual(tabsOf().map(textOf), ['纪要', '记忆账单', '数据表', '自定义表', '模板', '更新配置', '表格锁定', '偏好设置'])
   const panelOf = id => elementsOf(tree).find(el => el.props?.['data-tab-panel'] === id)
   // 每个页签面板都存在，但同一时间只有一个 display:flex，其余 display:none
-  for (const id of ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.ok(panelOf(id), `应存在面板 ${id}`)
+  for (const id of ['notes', 'receipts', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.ok(panelOf(id), `应存在面板 ${id}`)
   assert.equal(panelOf('notes').props.style.display, 'flex')
-  for (const id of ['tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.equal(panelOf(id).props.style.display, 'none')
+  for (const id of ['receipts', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) assert.equal(panelOf(id).props.style.display, 'none')
   assert.equal(tabsOf().find(el => el.props['data-tab'] === 'notes').props['aria-selected'], 'true')
   assert.equal(tabsOf().find(el => el.props['data-tab'] === 'tables').props['aria-selected'], 'false')
 
@@ -1600,11 +1602,11 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
   assert.ok(tabsOf().find(el => el.props['data-tab'] === 'tables').props.className.includes('sj-tab-active'))
 
   // 逐个切到其余页签，确认各自面板可见
-  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'notes']) {
+  for (const id of ['custom', 'template', 'update', 'locks', 'settings', 'receipts', 'notes']) {
     tabsOf().find(el => el.props['data-tab'] === id).props.onClick()
     tree = harness.render(render)
     assert.equal(panelOf(id).props.style.display, 'flex', `页签 ${id} 面板应可见`)
-    for (const other of ['notes', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) {
+    for (const other of ['notes', 'receipts', 'tables', 'custom', 'template', 'update', 'locks', 'settings']) {
       if (other !== id) assert.equal(panelOf(other).props.style.display, 'none', `页签 ${other} 面板应隐藏`)
     }
   }
@@ -2069,5 +2071,72 @@ test('client.js Panel：系统表可删除与恢复；被删除的系统表卡�
   assert.ok(saved.args.template.removedBuiltins.includes('inventory'))
   assert.ok(!saved.args.template.sheets.some(sheet => sheet.key === 'globalState' || sheet.key === 'inventory'))
   assert.equal(saved.args.template.sheets.length, 6)
+  harness.unmount()
+})
+
+test('client.js Panel 记忆账单：页签按需读取并展示策略、来源、预算与排除省略', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  const receipt = {
+    recordedAt: '2026-12-28T03:20:00.000Z',
+    strategy: 'classic',
+    strategyLabel: '经典表格记忆',
+    budget: { maxChars: 8000, maxSections: 2, usedChars: 7000, usedSections: 2 },
+    sources: {
+      tables: { injected: ['globalState', 'inventory'] },
+      customTables: { injected: ['地点志'] },
+      chronicle: { total: 5, injected: 3, excludedConsolidated: 2 },
+      bigSummaries: { total: 1, injected: 1 },
+      characters: { total: 2, indexInjected: true, matched: ['林默'] },
+    },
+    omissions: {
+      policy: { consolidatedChronicleRows: 2, disabledTables: ['protagonistSkills'] },
+      budget: { sections: 1, chars: 1200 },
+    },
+  }
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args })
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/memory-receipts') return { entries: [receipt] }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  // 默认纪要页不读取账单，切到记忆账单页才按需读取。
+  assert.ok(!calls.some(call => call.route === 'shujuku/memory-receipts'))
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'receipts').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const receiptCall = calls.find(call => call.route === 'shujuku/memory-receipts')
+  assert.ok(receiptCall)
+  assert.deepEqual(receiptCall.args, { gameId: 'g1', limit: 50 })
+  const text = textOf(tree)
+  for (const expected of [
+    '记忆账单（仅本次运行保留）',
+    '经典表格记忆',
+    '用 7000/8000 字',
+    '2/2 段',
+    '预算省略 1 段/1200 字',
+    '数据表：全局数据表、背包物品表；自定义表：地点志',
+    '纪要：注入 3 / 共 5 条（已归纳未注入 2 条）',
+    '大总结：注入 1 / 共 1 条；重要角色：索引已注入，命中 林默（共 2 名）',
+    '策略排除：已归纳纪要 2 条；关闭的表：主角技能表',
+    '预算省略：1 段 / 1200 字',
+  ]) {
+    assert.ok(text.includes(expected), `记忆账单应显示：${expected}`)
+  }
   harness.unmount()
 })
