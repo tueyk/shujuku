@@ -4093,10 +4093,11 @@ test('每轮记忆账单：经典注入排除已归纳行但来源保留全部�
   assert.deepEqual(receipt.sources.characters.matched, ['林默'])
   assert.equal(receipt.sources.characters.total, 2)
   assert.equal(receipt.sources.characters.indexInjected, true)
-  assert.deepEqual(receipt.omissions.policy, { consolidatedChronicleRows: 2, disabledTables: [] })
+  assert.deepEqual(receipt.omissions.policy, { consolidatedChronicleRows: 2, disabledTables: [], templateInactiveTables: [] })
   assert.deepEqual(receipt.omissions.budget, { sections: 0, chars: 0 })
-  assert.equal(receipt.budget.maxChars, 8000)
+  assert.equal(receipt.budget.maxCharsPerSection, 8000)
   assert.equal(receipt.budget.maxSections, 32)
+  assert.equal(receipt.budget.maxTotalChars, 256000)
   assert.equal(receipt.budget.usedSections, 1)
   assert.equal(receipt.budget.usedChars, text.length)
 
@@ -4112,4 +4113,18 @@ test('每轮记忆账单：经典注入排除已归纳行但来源保留全部�
   assert.deepEqual(after.entries.map(entry => entry.turn), [4, 5])
   const latest = await callHost(host, 'memory-receipts', { gameId: GAME, limit: 1 })
   assert.deepEqual(latest.entries.map(entry => entry.turn), [5])
+})
+
+test('每轮记忆账单：每局最多保留最近 50 条，服务销毁后清空', async () => {
+  const host = createFakeHost()
+  for (let turn = 1; turn <= 52; turn += 1) {
+    await host.turnSectionDef.text({ gameId: GAME, turn })
+  }
+  const { entries } = await callHost(host, 'memory-receipts', { gameId: GAME, limit: 100 })
+  assert.equal(entries.length, 50)
+  assert.equal(entries[0].turn, 3)
+  assert.equal(entries.at(-1).turn, 52)
+  host.dispose()
+  const afterDispose = await callHost(host, 'memory-receipts', { gameId: GAME })
+  assert.deepEqual(afterDispose.entries, [])
 })

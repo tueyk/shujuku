@@ -1613,6 +1613,37 @@ test('client.js Panel 页签：默认显示纪要页签，点击页签只显示�
   harness.unmount()
 })
 
+test('client.js Panel 记忆账单：读取失败时显示失败原因，不冒充尚无账单', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/memory-receipts') throw new Error('账单服务暂时不可用')
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'receipts').props.onClick()
+  tree = harness.render(render)
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  const text = textOf(tree)
+  assert.ok(text.includes('读取失败：账单服务暂时不可用'))
+  assert.ok(!text.includes('尚无记忆账单。下次生成正文时会记录。'))
+  harness.unmount()
+})
+
 test('client.js Panel 数据表：只读视图逐项显示中文名与值，不显示英文键名，含可选字段与空值占位', async () => {
   let moduleDef = null
   const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }
@@ -2081,7 +2112,7 @@ test('client.js Panel 记忆账单：页签按需读取并展示策略、来源�
     recordedAt: '2026-12-28T03:20:00.000Z',
     strategy: 'classic',
     strategyLabel: '经典表格记忆',
-    budget: { maxChars: 8000, maxSections: 2, usedChars: 7000, usedSections: 2 },
+    budget: { maxCharsPerSection: 8000, maxSections: 2, maxTotalChars: 16000, usedChars: 7000, usedSections: 2 },
     sources: {
       tables: { injected: ['globalState', 'inventory'] },
       customTables: { injected: ['地点志'] },
@@ -2090,7 +2121,7 @@ test('client.js Panel 记忆账单：页签按需读取并展示策略、来源�
       characters: { total: 2, indexInjected: true, matched: ['林默'] },
     },
     omissions: {
-      policy: { consolidatedChronicleRows: 2, disabledTables: ['protagonistSkills'] },
+      policy: { consolidatedChronicleRows: 2, disabledTables: ['protagonistSkills'], templateInactiveTables: ['quests'] },
       budget: { sections: 1, chars: 1200 },
     },
   }
@@ -2127,13 +2158,14 @@ test('client.js Panel 记忆账单：页签按需读取并展示策略、来源�
   for (const expected of [
     '记忆账单（仅本次运行保留）',
     '经典表格记忆',
-    '用 7000/8000 字',
-    '2/2 段',
+    '共 7000 字 / 总容量 16000 字',
+    '2/2 段（单段上限 8000 字）',
     '预算省略 1 段/1200 字',
+    '预算：实际 2 段 / 7000 字；上限 2 段、单段 8000 字（总容量 16000 字）',
     '数据表：全局数据表、背包物品表；自定义表：地点志',
     '纪要：注入 3 / 共 5 条（已归纳未注入 2 条）',
     '大总结：注入 1 / 共 1 条；重要角色：索引已注入，命中 林默（共 2 名）',
-    '策略排除：已归纳纪要 2 条；关闭的表：主角技能表',
+    '策略排除：已归纳纪要 2 条；人物卡关闭的表：主角技能表；模板未启用的表：任务与事件表',
     '预算省略：1 段 / 1200 字',
   ]) {
     assert.ok(text.includes(expected), `记忆账单应显示：${expected}`)

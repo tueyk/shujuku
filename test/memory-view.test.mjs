@@ -2,12 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildInjectionBlocks, buildInjectionChunks } from '../lib/injection.mjs'
+import { defaultTemplate } from '../lib/templates.mjs'
 import { collectMemorySources } from '../lib/memory/sources.mjs'
 import { DEFAULT_MEMORY_STRATEGY, MEMORY_STRATEGIES, getMemoryStrategy } from '../lib/memory/strategy.mjs'
 import {
   MAX_INJECTION_CHARS,
   MAX_INJECTION_SECTIONS,
   buildMemoryView,
+  packInjectionBlocksDetailed,
   resolveInjectionBudget,
 } from '../lib/memory/view.mjs'
 
@@ -163,18 +165,45 @@ test('记忆账单：视图附策略、来源用量、预算用量、策略排�
   assert.deepEqual(receipt.sources.chronicle, { total: 2, injected: 1, excludedConsolidated: 1 })
   assert.deepEqual(receipt.sources.bigSummaries, { total: 1, injected: 1 })
   assert.deepEqual(receipt.sources.characters, { total: 1, indexInjected: true, matched: ['林默（已死亡）'] })
-  assert.deepEqual(receipt.omissions.policy, { consolidatedChronicleRows: 1, disabledTables: ['protagonistSkills'] })
-  assert.equal(receipt.budget.maxChars, MAX_INJECTION_CHARS)
+  assert.deepEqual(receipt.omissions.policy, { consolidatedChronicleRows: 1, disabledTables: ['protagonistSkills'], templateInactiveTables: [] })
+  assert.ok(Object.isFrozen(receipt.sources.tables))
+  assert.ok(Object.isFrozen(receipt.sources.tables.injected))
+  assert.equal(receipt.budget.maxCharsPerSection, MAX_INJECTION_CHARS)
   assert.equal(receipt.budget.maxSections, MAX_INJECTION_SECTIONS)
+  assert.equal(receipt.budget.maxTotalChars, MAX_INJECTION_CHARS * MAX_INJECTION_SECTIONS)
   assert.equal(receipt.budget.usedSections, golden.expected.chunks.length)
   assert.equal(receipt.budget.usedChars, golden.expected.chunks.reduce((sum, chunk) => sum + chunk.length, 0))
   assert.deepEqual(receipt.omissions.budget, { sections: 0, chars: 0 })
 
   const longSnapshot = { chronicle: { rows: [] }, bigSummaries: [{ row_id: 1, summary_text: '长'.repeat(30000) }] }
   const full = buildMemoryView({ snapshot: longSnapshot })
+  assert.ok(full.chunks.length > 1)
+  assert.ok(full.chunks.every(chunk => chunk.length <= MAX_INJECTION_CHARS))
+  assert.ok(full.receipt.budget.usedChars > full.receipt.budget.maxCharsPerSection)
+  assert.ok(full.receipt.budget.usedChars <= full.receipt.budget.maxTotalChars)
+  assert.equal(full.receipt.budget.maxTotalChars, full.receipt.budget.maxCharsPerSection * full.receipt.budget.maxSections)
   const limited = buildMemoryView({ snapshot: longSnapshot, maxSections: 2 })
   assert.equal(limited.receipt.budget.usedSections, 2)
   assert.equal(limited.receipt.budget.usedChars, limited.chunks.reduce((sum, chunk) => sum + chunk.length, 0))
   assert.equal(limited.receipt.omissions.budget.sections, full.chunks.length - 2)
   assert.ok(limited.receipt.omissions.budget.chars > 0)
+
+  // 最后一处保留段放不下省略提示、被备注整体替换时，该段原内容也要算进省略统计。
+  const fallback = packInjectionBlocksDetailed(['A'.repeat(80), 'B'.repeat(80), 'C'.repeat(80)], { maxChars: 100, maxSections: 2 })
+  assert.equal(fallback.omittedSections, 2)
+  assert.equal(fallback.omittedChars, 160)
+  assert.equal(fallback.chunks[0], 'A'.repeat(80))
+
+  // 模板移除纪要表时，不把未注入误记为“已归纳排除”，而是归到模板未启用。
+  const template = defaultTemplate()
+  template.sheets = template.sheets.filter(sheet => sheet.key !== 'chronicle')
+  template.removedBuiltins = ['chronicle']
+  const inactiveView = buildMemoryView({
+    snapshot: sampleSnapshot({ template, hiddenRowIds: ['AM0001'] }),
+  })
+  assert.equal(inactiveView.receipt.sources.chronicle.injected, 0)
+  assert.equal(inactiveView.receipt.sources.chronicle.excludedConsolidated, 0)
+  assert.equal(inactiveView.receipt.omissions.policy.consolidatedChronicleRows, 0)
+  assert.deepEqual(inactiveView.receipt.omissions.policy.templateInactiveTables, ['chronicle'])
+  assert.ok(!inactiveView.chunks.join('\n').includes('<记忆回溯>'))
 })

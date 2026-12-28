@@ -218,11 +218,16 @@ window.__ModuleLoader__.load({
     const formatReceiptSummary = entry => {
       const budget = entry?.budget || {}
       const omitted = entry?.omissions?.budget || {}
+      const usedChars = Number.isFinite(budget.usedChars) ? budget.usedChars : 0
+      const usedSections = Number.isFinite(budget.usedSections) ? budget.usedSections : 0
+      const maxSections = Number.isFinite(budget.maxSections) ? budget.maxSections : '-'
+      const maxPer = Number.isFinite(budget.maxCharsPerSection) ? budget.maxCharsPerSection : '-'
+      const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
       const parts = [
         formatLogTime({ at: entry?.recordedAt }),
         entry?.strategyLabel || entry?.strategy || '未知策略',
-        `用 ${Number.isFinite(budget.usedChars) ? budget.usedChars : 0}/${Number.isFinite(budget.maxChars) ? budget.maxChars : '-'} 字`,
-        `${Number.isFinite(budget.usedSections) ? budget.usedSections : 0}/${Number.isFinite(budget.maxSections) ? budget.maxSections : '-'} 段`,
+        `共 ${usedChars} 字 / 总容量 ${maxTotal} 字`,
+        `${usedSections}/${maxSections} 段（单段上限 ${maxPer} 字）`,
       ]
       if (omitted.sections > 0) parts.push(`预算省略 ${omitted.sections} 段/${omitted.chars || 0} 字`)
       return parts.join(' · ')
@@ -236,11 +241,20 @@ window.__ModuleLoader__.load({
       const characters = sources.characters || {}
       const policy = entry?.omissions?.policy || {}
       const omitted = entry?.omissions?.budget || {}
+      const budget = entry?.budget || {}
+      const disabledTables = receiptListText((Array.isArray(policy.disabledTables) ? policy.disabledTables : []).map(receiptTableLabel))
+      const templateInactive = receiptListText((Array.isArray(policy.templateInactiveTables) ? policy.templateInactiveTables : []).map(receiptTableLabel))
+      const usedChars = Number.isFinite(budget.usedChars) ? budget.usedChars : 0
+      const usedSections = Number.isFinite(budget.usedSections) ? budget.usedSections : 0
+      const maxSections = Number.isFinite(budget.maxSections) ? budget.maxSections : '-'
+      const maxPer = Number.isFinite(budget.maxCharsPerSection) ? budget.maxCharsPerSection : '-'
+      const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
       return [
+        `预算：实际 ${usedSections} 段 / ${usedChars} 字；上限 ${maxSections} 段、单段 ${maxPer} 字（总容量 ${maxTotal} 字）`,
         `数据表：${receiptListText((Array.isArray(tables.injected) ? tables.injected : []).map(receiptTableLabel))}；自定义表：${receiptListText(customTables.injected)}`,
         `纪要：注入 ${chronicle.injected ?? 0} / 共 ${chronicle.total ?? 0} 条（已归纳未注入 ${chronicle.excludedConsolidated ?? 0} 条）`,
         `大总结：注入 ${summaries.injected ?? 0} / 共 ${summaries.total ?? 0} 条；重要角色：索引${characters.indexInjected ? '已注入' : '未注入'}，命中 ${receiptListText(characters.matched)}（共 ${characters.total ?? 0} 名）`,
-        `策略排除：已归纳纪要 ${policy.consolidatedChronicleRows ?? chronicle.excludedConsolidated ?? 0} 条；关闭的表：${receiptListText((Array.isArray(policy.disabledTables) ? policy.disabledTables : []).map(receiptTableLabel))}`,
+        `策略排除：已归纳纪要 ${policy.consolidatedChronicleRows ?? chronicle.excludedConsolidated ?? 0} 条；人物卡关闭的表：${disabledTables}；模板未启用的表：${templateInactive}`,
         `预算省略：${omitted.sections ?? 0} 段 / ${omitted.chars ?? 0} 字`,
       ]
     }
@@ -256,6 +270,7 @@ window.__ModuleLoader__.load({
 
     function Panel({ ui, gameId }) {
       const mountedRef = React.useRef(true)
+      const receiptsRequestRef = React.useRef(0)
       const callRead = React.useCallback(async (path, args) => {
         for (let attempt = 0; ; attempt += 1) {
           try {
@@ -286,6 +301,7 @@ window.__ModuleLoader__.load({
       const [logsBusy, setLogsBusy] = React.useState(false)
       const [receipts, setReceipts] = React.useState([])
       const [receiptsBusy, setReceiptsBusy] = React.useState(false)
+      const [receiptsError, setReceiptsError] = React.useState('')
       const [resetting, setResetting] = React.useState(false)
       const [confirmReset, setConfirmReset] = React.useState(false)
       const [deletingCode, setDeletingCode] = React.useState(null)
@@ -343,18 +359,28 @@ window.__ModuleLoader__.load({
       }, [callRead])
 
       const loadReceipts = React.useCallback(async () => {
-        if (!gameId) {
-          if (mountedRef.current) setReceipts([])
+        const requestId = ++receiptsRequestRef.current
+        const requestedGameId = gameId
+        if (!requestedGameId) {
+          if (mountedRef.current) {
+            setReceipts([])
+            setReceiptsError('')
+            setReceiptsBusy(false)
+          }
           return
         }
         setReceiptsBusy(true)
+        setReceiptsError('')
         try {
-          const result = await callRead('memory-receipts', { gameId, limit: 50 })
-          if (mountedRef.current) setReceipts(Array.isArray(result?.entries) ? result.entries : [])
-        } catch {
-          // 账单读取失败不打断面板主流程
+          const result = await callRead('memory-receipts', { gameId: requestedGameId, limit: 50 })
+          if (mountedRef.current && receiptsRequestRef.current === requestId) {
+            setReceipts(Array.isArray(result?.entries) ? result.entries : [])
+          }
+        } catch (error) {
+          // 账单读取失败不打断面板主流程，但要在账单页签里明确告诉玩家。
+          if (mountedRef.current && receiptsRequestRef.current === requestId) setReceiptsError(messageOf(error))
         } finally {
-          if (mountedRef.current) setReceiptsBusy(false)
+          if (mountedRef.current && receiptsRequestRef.current === requestId) setReceiptsBusy(false)
         }
       }, [callRead, gameId])
 
@@ -534,6 +560,8 @@ window.__ModuleLoader__.load({
         setLogsOpen(false)
         setReceipts([])
         setReceiptsBusy(false)
+        setReceiptsError('')
+        receiptsRequestRef.current += 1
         setConfirmReset(false)
         setDeletingCode(null)
         setDeleting(false)
@@ -2295,20 +2323,25 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'receipts', role: 'tabpanel', style: { display: activeTab === 'receipts' ? 'flex' : 'none' } },
           h('div', { className: 'sj-global' },
             h('div', { className: 'sj-global-title' }, '记忆账单（仅本次运行保留）'),
-            h('div', { className: 'sj-actions' },
+            h('div', { className: 'sj-actions', style: { gridColumn: '1 / -1' } },
               h('button', {
                 type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: receiptsBusy,
                 onClick: loadReceipts,
               }, receiptsBusy ? '刷新中…' : '刷新')),
+            receiptsError
+              ? h('div', { className: 'sj-global-empty', style: { gridColumn: '1 / -1' } }, `读取失败：${receiptsError}`)
+              : null,
             receipts.length > 0
-              ? h('div', { className: 'sj-log-list' },
+              ? h('div', { className: 'sj-log-list', style: { gridColumn: '1 / -1' } },
                   receipts.slice().reverse().map((entry, index) => h('details', {
                     key: `${entry?.recordedAt || ''}-${entry?.turn ?? ''}-${entry?.storyTurn ?? ''}-${index}`,
                     className: 'sj-log-item',
                   },
                     h('summary', { className: 'sj-log-summary' }, formatReceiptSummary(entry)),
                     h('div', { className: 'sj-log-detail', style: { whiteSpace: 'pre-wrap' } }, formatReceiptLines(entry).join('\n')))))
-              : h('div', { className: 'sj-global-empty' }, receiptsBusy ? '读取中…' : '尚无记忆账单。下次生成正文时会记录。')),
+              : receiptsError
+                ? null
+                : h('div', { className: 'sj-global-empty', style: { gridColumn: '1 / -1' } }, receiptsBusy ? '读取中…' : '尚无记忆账单。下次生成正文时会记录。')),
         ),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'tables', role: 'tabpanel', style: { display: activeTab === 'tables' ? 'flex' : 'none' } },
         view && builtinActive('globalState')
