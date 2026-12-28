@@ -1,9 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { buildInjectionBlocks, buildInjectionChunks } from '../lib/injection.mjs'
 import { collectMemorySources } from '../lib/memory/sources.mjs'
 import { DEFAULT_MEMORY_STRATEGY, MEMORY_STRATEGIES, getMemoryStrategy } from '../lib/memory/strategy.mjs'
-import { buildMemoryView } from '../lib/memory/view.mjs'
+import {
+  MAX_INJECTION_CHARS,
+  MAX_INJECTION_SECTIONS,
+  buildMemoryView,
+  resolveInjectionBudget,
+} from '../lib/memory/view.mjs'
+
+const golden = JSON.parse(readFileSync(new URL('./fixtures/memory-view-classic.golden.json', import.meta.url), 'utf8'))
 
 function sampleSnapshot(overrides = {}) {
   return {
@@ -29,6 +37,17 @@ function sampleSnapshot(overrides = {}) {
     ...overrides,
   }
 }
+
+test('记忆视图：经典模式产出与父提交生成的固定黄金样例一致', () => {
+  const view = buildMemoryView(golden.input)
+  assert.equal(view.strategy, 'classic')
+  assert.deepEqual(view.blocks, golden.expected.blocks)
+  assert.deepEqual(view.chunks, golden.expected.chunks)
+  // 兼容门面也走同一份黄金基准；黄金样例由 7c35402 的旧实现生成，不是本次运行产物。
+  assert.deepEqual(buildInjectionBlocks(golden.input), golden.expected.blocks)
+  assert.deepEqual(buildInjectionChunks(golden.input), golden.expected.chunks)
+  assert.ok(!golden.expected.blocks.join('\n\n').includes('第一段正文'))
+})
 
 test('记忆视图：默认走经典策略，产出与既有注入接口等价且冻结', () => {
   const snapshot = sampleSnapshot()
@@ -65,10 +84,61 @@ test('记忆来源：保留全部纪要与隐藏标记，经典策略只取当�
   assert.ok(text.includes('第一阶段已经完整归纳。'))
 })
 
+test('记忆来源：收集的是深冻结副本，后续策略改不到调用方快照', () => {
+  const snapshot = sampleSnapshot()
+  const sources = collectMemorySources(snapshot)
+  assert.ok(Object.isFrozen(sources))
+  assert.ok(Object.isFrozen(sources.chronicle.rows))
+  assert.ok(Object.isFrozen(sources.chronicle.rows[0]))
+  assert.ok(Object.isFrozen(sources.bigSummaries[0]))
+  assert.ok(Object.isFrozen(sources.tables.importantCharacters.rows[0]))
+  assert.throws(() => { sources.chronicle.rows.push({ code_index: 'AM0003' }) }, TypeError)
+  assert.throws(() => { sources.chronicle.rows[0].chronicle_text = '被策略改写' }, TypeError)
+  assert.throws(() => { sources.bigSummaries[0].summary_text = '被策略改写' }, TypeError)
+
+  // 调用方传入的快照不被冻结；收集后再改它，也不影响已收集的来源副本。
+  assert.equal(Object.isFrozen(snapshot), false)
+  assert.equal(Object.isFrozen(snapshot.chronicle.rows), false)
+  snapshot.chronicle.rows[0].chronicle_text = '调用方后来改的'
+  assert.equal(snapshot.chronicle.rows[0].chronicle_text, '调用方后来改的')
+  assert.equal(sources.chronicle.rows[0].chronicle_text, '第一段正文。')
+})
+
 test('记忆策略：注册表冻结，未知策略明确报错', () => {
   assert.ok(Object.isFrozen(MEMORY_STRATEGIES))
   assert.equal(getMemoryStrategy().id, 'classic')
   assert.equal(getMemoryStrategy('classic').id, 'classic')
   assert.throws(() => buildMemoryView({ strategy: 'no-such-strategy' }), /未知的记忆策略：no-such-strategy/)
   assert.throws(() => getMemoryStrategy('constructor'), /未知的记忆策略/)
+})
+
+test('预算解析：缺失与非法值回退默认，合法值冻结后供策略与打包共用', () => {
+  assert.deepEqual(resolveInjectionBudget(), { maxChars: MAX_INJECTION_CHARS, maxSections: MAX_INJECTION_SECTIONS })
+  assert.deepEqual(resolveInjectionBudget({ maxChars: 1234, maxSections: 7 }), { maxChars: 1234, maxSections: 7 })
+  for (const invalid of [{ maxChars: 0, maxSections: -1 }, { maxChars: 1.5, maxSections: '9' }, { maxChars: null, maxSections: undefined }]) {
+    assert.deepEqual(resolveInjectionBudget(invalid), { maxChars: MAX_INJECTION_CHARS, maxSections: MAX_INJECTION_SECTIONS })
+  }
+  assert.ok(Object.isFrozen(resolveInjectionBudget()))
+})
+
+test('预算：buildMemoryView 把 maxChars 与 maxSections 透传到打包分段', () => {
+  const base = sampleSnapshot()
+  const small = { chronicle: { rows: [] }, importantCharacters: base.importantCharacters, bigSummaries: base.bigSummaries }
+
+  const loose = buildMemoryView({ snapshot: small, scanText: '林默' })
+  assert.equal(loose.chunks.length, 1)
+  const tight = buildMemoryView({ snapshot: small, scanText: '林默', maxChars: 200 })
+  assert.ok(tight.chunks.length > 1)
+  assert.ok(tight.chunks.every(chunk => chunk.length <= 200))
+
+  const longSnapshot = { chronicle: { rows: [] }, bigSummaries: [{ row_id: 1, summary_text: '长'.repeat(30000) }] }
+  const full = buildMemoryView({ snapshot: longSnapshot })
+  assert.ok(full.chunks.length > 2)
+  const limited = buildMemoryView({ snapshot: longSnapshot, maxSections: 2 })
+  assert.equal(limited.chunks.length, 2)
+  assert.ok(limited.chunks.every(chunk => chunk.length <= MAX_INJECTION_CHARS))
+  assert.ok(limited.chunks[1].includes('其余内容超过单轮注入上限'))
+
+  const fallback = buildMemoryView({ snapshot: longSnapshot, maxSections: 0, maxChars: -1 })
+  assert.deepEqual(fallback.chunks, full.chunks)
 })
