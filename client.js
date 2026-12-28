@@ -290,12 +290,17 @@ window.__ModuleLoader__.load({
         const selected = Array.isArray(llm.selected) && llm.selected.length > 0
           ? llm.selected.map(item => `${item.code}${item.reason ? `(${item.reason})` : ''}`).join('、')
           : (llm.status === 'ok'
-              ? (llm.reason === 'empty_catalog' ? '无（没有纪要）' : '无（合法空清单）')
+              ? (llm.reason === 'empty_catalog'
+                  ? '无（没有纪要）'
+                  : (llm.reason === 'chronicle_disabled' ? '无（纪要表未启用）' : '无（合法空清单）'))
               : '无')
         const fallbackReason = entry?.fallback?.reason
           ? (LLM_FALLBACK_REASON_LABELS[entry.fallback.reason] || entry.fallback.reason)
           : ''
-        lines.push(`LLM 召回：${llm.status === 'ok' ? '成功' : '失败'}；候选 ${llm.candidateCount ?? 0} 条 / 目录 ${llm.catalogChars ?? 0} 字；耗时 ${llm.elapsedMs ?? 0} ms；选中：${selected}${fallbackReason ? `；回退经典：${fallbackReason}` : ''}`)
+        const recallStatus = llm.status === 'ok'
+          ? (llm.reason === 'chronicle_disabled' ? '已跳过（纪要表未启用）' : '成功')
+          : '失败'
+        lines.push(`LLM 召回：${recallStatus}；候选 ${llm.candidateCount ?? 0} 条 / 目录 ${llm.catalogChars ?? 0} 字；耗时 ${llm.elapsedMs ?? 0} ms；选中：${selected}${fallbackReason ? `；回退经典：${fallbackReason}` : ''}`)
       }
       if (entry?.fallback?.reason === 'strategy_read_failed') {
         lines.push('策略回退：读取本局记忆策略失败，已回退经典完整注入。')

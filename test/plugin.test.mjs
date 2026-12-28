@@ -4795,6 +4795,41 @@ test('LLM 召回在读取阶段关闭本局开关：不再调用默认模型且�
   await expectPreRegistrationSwitchCancels(host => callHost(host, 'set-game-compaction', { gameId: GAME, enabled: false }))
 })
 
+test('LLM 策略在纪要表未启用时跳过模型调用，其它来源照常且账单记录跳过', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '旧事概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' })
+  await callHost(host, 'save-template-preset', {
+    name: '无纪要模板供 LLM',
+    template: { version: 1, sheets: [], removedBuiltins: ['chronicle'] },
+    activate: true,
+  })
+  const before = host.calls.runTask.length
+  let recallCalled = false
+  host.setRunTask(async () => {
+    recallCalled = true
+    return { text: '<recall>AM0001(不该调用)</recall>' }
+  })
+  const text = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '继续', storyTurn: 3 })
+  assert.equal(host.calls.runTask.length, before)
+  assert.equal(recallCalled, false)
+  assert.ok(!text.includes('旧事概要'))
+  assert.ok(!text.includes('# 纪要表'))
+  assert.ok(text.includes('# 主角信息表'))
+  const receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.storyTurn === 3)
+  assert.equal(receipt.requestedStrategy, 'llm')
+  assert.equal(receipt.strategy, 'llm')
+  assert.equal(receipt.fallback, undefined)
+  assert.equal(receipt.llmRecall.status, 'ok')
+  assert.equal(receipt.llmRecall.reason, 'chronicle_disabled')
+  assert.deepEqual(receipt.llmRecall.selected, [])
+  assert.equal(receipt.llmRecall.candidateCount, 0)
+  assert.equal(receipt.sources.chronicle.injected, 0)
+  assert.equal(receipt.sources.bigSummaries.injected, 0)
+})
+
 test('LLM 召回与压缩接管互斥：关闭本局开关立即中止在途调用且不注入，重开后恢复', async () => {
   const host = createFakeHost()
   host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
