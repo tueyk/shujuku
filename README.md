@@ -1,6 +1,6 @@
 # shujuku（龙血玄黄·数据库 DSH Tavern 移植）
 
-DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移入酒馆，随剧情整理或手工维护，并以固定经典表格记忆模式随正文注入：未压缩正文只带最近设定轮数，当前可见纪要正文与大总结常驻，其它最新表与重要角色索引/明细照旧（不写宿主世界书）。当前为开发版（`0.0.0-dev.0`）；持久世界书导出、召回、续写、推演、正文优化等未纳入。
+DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移入酒馆，随剧情整理或手工维护，并按按对局保存的记忆策略随正文注入：未压缩正文只带最近设定轮数；默认的经典表格记忆注入未归纳纪要正文与全部大总结，其它最新表与重要角色索引/明细照旧；LLM 逻辑召回只召回纪要且不注入大总结（不写宿主世界书）。当前为开发版（`0.0.0-dev.0`）；持久世界书导出、向量召回、续写、推演、正文优化等未纳入。
 
 ## 使用
 
@@ -16,7 +16,7 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 - 复制/下载/导入：`复制数据` 输出 `shujuku-data-export` v2 JSON（当前视图/八表快照 + `bigSummaries` + `hiddenRowIds`）；`下载数据` 存为 `shujuku-<gameId>-t<turn>.json`；`导入表格` 从剪贴板读取 v1/v2，确认后恢复导出中非空的七张非纪要表到当前轮次，保留纪要/进度，空表不覆盖；v2 还会用导出的大总结与隐藏状态覆盖当前经典记忆状态，v1 不改现有经典记忆。非法字段整次拒绝且不写入。角色卡可复制角色索引，单条纪要可复制纯文本。均不写宿主世界书。
 - 随正文附带设置：面板展示「随正文附带的数据」，按人物卡保存默认值（同一人物卡的对局共用，不随单局存档走）。纪要表与大总结固定附带不可关闭，全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表与重要角色表可单独取消；取消后只影响正文附带，不影响整理、保存、读取、编辑、复制下载导入或其他功能。未绑定人物卡或宿主不支持按卡插件数据时保持全部注入并禁用开关。
 - 注入：每轮按当前可见剧情线重新计算，通过 `turnSection`（`chronicle`、`chronicle-01` … 共 32 段，`writingReference: true`）直接进入正文请求；不生成也不修改宿主世界书条目。单段不超过宿主 8000 字，按完整表块/表行边界装入分段，超过 32 段上限时在末段注明其余文本字数未列出。单条超长大总结按渲染后 6500 字预算拆成多行并在每段重复表头，不丢内容、单段不超 8000 字。注入或读取注入设置失败不影响正文生成。记忆策略按对局保存、新对局默认「经典表格记忆」：经典策略注入六张表与自定义表、未归纳纪要、全部大总结、角色索引与命中明细。可在偏好设置切到「LLM 逻辑召回」：该策略下不注入大总结；每轮正文前通过宿主默认模型调用一次（不重试，自限 25 秒），把全部纪要（含已归纳行）的编码、时间、地点、概要目录交给模型，选择最多 20 条 AM 编码及简短理由；成功时只把选中的纪要行按原顺序渲染进 `<记忆回溯>`，合法空清单算成功且不注入纪要，非纪要来源沿用经典做法；调用失败、超时、输出无效或取消时回退经典策略完整注入。经典大总结与隐藏状态在 LLM 策略下不删除，切回经典或回退时照旧使用。
-- 注入内容按固定经典模式：六张表（全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表）的最新数据放在 `<最新数据与记录>` 中；当前可见纪要正文全部常驻在 `<记忆回溯>`（不再提供索引，也不靠编码索引关键词触发），隐藏的已归纳纪要不注入；全部大总结常驻在 `<大总结>`；重要角色表提供常驻 `<已登场角色>` 索引（姓名、一句话介绍）与按姓名关键词触发的重要角色明细。空表、空行、空数据库不注入；关闭某表时，该表的数据块、对应索引与逐行明细一起不注入；纪要与大总结固定注入。最近保留原文与对应纪要正文/大总结属于独立记忆层，同一事件可能语义重叠；这是有意保留的冗余，不把纪要/大总结伪装成聊天楼层，也不做跨层去重。
+- 经典表格记忆策略（默认，也用于 LLM 失败回退）的注入内容：六张表（全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表）的最新数据放在 `<最新数据与记录>` 中；当前未归纳纪要正文全部常驻在 `<记忆回溯>`（不再提供索引，也不靠编码索引关键词触发），隐藏的已归纳纪要不注入；全部大总结常驻在 `<大总结>`；重要角色表提供常驻 `<已登场角色>` 索引（姓名、一句话介绍）与按姓名关键词触发的重要角色明细。空表、空行、空数据库不注入；关闭某表时，该表的数据块、对应索引与逐行明细一起不注入；纪要与大总结在经典策略下固定注入。最近保留原文与对应纪要正文/大总结属于独立记忆层，同一事件可能语义重叠；这是有意保留的冗余，不把纪要/大总结伪装成聊天楼层，也不做跨层去重。
 - 关键词仅在玩家本轮输入及最近两轮可见正文与输入中匹配重要角色姓名（姓名按逗号拆分，并支持括号前的简称）。
 
 ## 模板、自定义表与更新配置
@@ -63,11 +63,11 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 
 - 按轮数据：仅纪要时保存旧 `chronicle-delta`；多表保存 `{version:2, kind:'shujuku-data', tables:{...}}`（≤64 KB/轮）。经典记忆按轮追加存储：`classicSummary` 只保存当轮新增的大总结行（带清空标记，重置后在当轮继续追加），`classicState` 保存该轮更新后的已归纳纪要编码索引（字段名沿用 `hiddenRowIds` 兼容旧记录与 v2 导出；归纳事实与注入选择分离，是否注入由记忆策略决定），`classicMode` 保存本线经典初始化标记；读取按当前可见剧情线聚合，回退/分叉/换版本只读该线有效记录。重置以空/清空标记覆盖，不删原记录。日志仅进程内存 ≤120 条，不写文件；每轮记忆账单也只留在宿主进程内存（每局最近 50 条，按 `turn + storyTurn` 区分，同一条覆盖最新一份，重启清空，最多保留 200 个有账单的对局），不写入按轮、整局或插件数据。
 - 全局窗口设置存在插件自己的插件数据 `classicSettings` 中（与按人物卡的 `injection`、模板预设库 `shujukuTemplateLibrary`、全局更新配置 `updateSettings` 分开，保存时保留未知根字段）；按人物卡保存的注入设置存 `readPluginData` / `savePluginData`（宿主提供 `updatePluginData` 时优先原子更新），保存时保留其它根字段与其它人物卡条目；不写宿主文件或世界书。读取全局窗口设置失败时不使用默认 15/5：历史窗口返回“不限制”，整理、补总结与设置读取报错且不写状态。
-- 对局数据（`readGameData`/`saveGameData`）保存自动整理开关 `autoSummarize`、模板选择 `template`、锁 `locks`、手动整理选表 `manualSelectedTables`。按轮记录信封新增可选键 `customTables`（自定义表行数据）与 `updateMeta`（每表更新到的可见楼层 `floors`）；旧的只有 `chronicle` 的按轮记录格式不变，首轮/老数据缺少这些键时按无自定义表、未记录楼层处理。
+- 对局数据（`readGameData`/`saveGameData`）保存自动整理开关 `autoSummarize`、记忆策略 `memoryStrategy`（`classic` / `llm`，缺省为经典）、模板选择 `template`、锁 `locks`、手动整理选表 `manualSelectedTables`。按轮记录信封新增可选键 `customTables`（自定义表行数据）与 `updateMeta`（每表更新到的可见楼层 `floors`）；旧的只有 `chronicle` 的按轮记录格式不变，首轮/老数据缺少这些键时按无自定义表、未记录楼层处理。
 - 浏览器面板不依赖 npm：`client.js` 通过 `window.__ModuleLoader__.load` 挂载 React；宿主入口 `index.mjs` 注册 `read/summarize/classic-backfill/update/delete/reset/reset-database/settings/set-auto/set-memory-strategy/classic-settings/set-classic-settings/injection-settings/set-injection/logs/memory-receipts/host-status`、`update-global/update-protagonist/update-options/update-skills/update-inventory/update-quests/update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 与多段 `turnSection`、`historyWindow`、`onTurnSettled`。宿主 `tavern.handle` 只允许小写字母、数字及 `. _ : / -`。
 - 模板/锁定/更新配置接口：`templates`（返回全局模板库、当前对局生效模板及其来源模式）、`save-template-preset`、`delete-template-preset`、`set-active-template`、`set-game-template`（返回被移除/新增/继承的表名）、`update-custom-table`、`update-config`、`set-update-settings`、`set-manual-tables`、`locks`、`set-lock`、`save-locks`。这些接口都受运行门控约束。
 - 需要宿主插件接口 v8，且开放按轮分页（`turnDataPage`）、压缩状态查询（`contextCompaction`）、正文历史窗口（`historyWindow`）与可读取插件数据（`readPluginData` 读全局经典设置；缺失或读取失败时按上条处理）；按卡注入设置另需 `getGameCardId` 与 `readPluginData` / `savePluginData`（有 `updatePluginData` 时优先），缺失或对局未绑定人物卡时保持全部注入。历史窗口与压缩运行前提见上；全部实际运行还需宿主已发布对应接口实现。
-- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/classic.mjs` 固定经典模式纯逻辑（全局窗口、大总结增量、隐藏状态、补总结计划与解析）；`lib/templates.mjs` 模板/自定义表/锁定/更新配置纯逻辑；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/memory/sources.mjs` 记忆来源收集（深冻结只读副本）与原子块渲染、`lib/memory/strategy.mjs` 记忆策略（当前仅 `classic` 经典表格记忆，规划时可读预算上下文）、`lib/memory/view.mjs` 本轮视图组装、预算解析与分段；`lib/injection-settings.mjs` 表级注入开关清单、归一化、按人物卡持久化与设置视图；`lib/injection.mjs` 既有注入接口与表级开关的兼容门面；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
+- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/classic.mjs` 经典策略纯逻辑（全局窗口、大总结增量、隐藏状态、补总结计划与解析）；`lib/templates.mjs` 模板/自定义表/锁定/更新配置纯逻辑；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/memory/sources.mjs` 记忆来源收集（深冻结只读副本）与原子块渲染、`lib/memory/strategy.mjs` 记忆策略注册（`classic` 经典表格记忆、`llm` LLM 逻辑召回，规划时可读预算上下文）、`lib/memory/llm-recall.mjs` LLM 召回目录、提示词与严格结果解析、`lib/memory/view.mjs` 本轮视图组装、预算解析与分段；`lib/injection-settings.mjs` 表级注入开关清单、归一化、按人物卡持久化与设置视图；`lib/injection.mjs` 既有注入接口与表级开关的兼容门面；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
 
 ## 已知限制（模板、锁定、更新配置）
 

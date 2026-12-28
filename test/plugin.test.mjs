@@ -4250,3 +4250,82 @@ test('LLM 逻辑召回：全部纪要候选、只召回选中纪要且不注入�
   receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 8 && entry.storyTurn === 8)
   assert.equal(receipt.fallback.reason, 'aborted')
 })
+
+test('LLM 召回竞态：同轮切换策略丢弃旧计划、重置被拒、dispose 取消在途调用', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '旧事概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  assert.deepEqual(await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' }), { ok: true, memoryStrategy: 'llm' })
+
+  let startedResolve
+  const started = new Promise(resolve => { startedResolve = resolve })
+  let pendingInput = null
+  host.setRunTask(input => {
+    pendingInput = input
+    startedResolve()
+    return new Promise(() => {})
+  })
+  const pendingPlan = host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '同轮输入', storyTurn: 3 })
+  await started
+  assert.equal(pendingInput.signal.aborted, false)
+  await assert.rejects(callHost(host, 'reset', { gameId: GAME }), /这一局正在处理纪要，请稍候/)
+
+  // 调用挂起时切回经典：旧控制器被取消，旧计划作废，新请求立即按经典构建且不再调用模型。
+  assert.deepEqual(await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'classic' }), { ok: true, memoryStrategy: 'classic' })
+  assert.equal(pendingInput.signal.aborted, true)
+  const oldText = await pendingPlan
+  assert.equal(oldText, '')
+  const beforeClassic = host.calls.runTask.length
+  const classicText = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '同轮输入', storyTurn: 3 })
+  assert.equal(host.calls.runTask.length, beforeClassic)
+  assert.ok(classicText.includes('旧事概要'))
+
+  // dispose 会中止在途调用，旧回调不再返回正文内容，账单保持清空。
+  assert.deepEqual(await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' }), { ok: true, memoryStrategy: 'llm' })
+  let secondStartedResolve
+  const secondStarted = new Promise(resolve => { secondStartedResolve = resolve })
+  let secondInput = null
+  host.setRunTask(input => {
+    secondInput = input
+    secondStartedResolve()
+    return new Promise(() => {})
+  })
+  const pendingDispose = host.turnSectionDef.text({ gameId: GAME, turn: 4, input: '销毁中', storyTurn: 4 })
+  await secondStarted
+  host.dispose()
+  assert.equal(secondInput.signal.aborted, true)
+  const afterDisposeText = await pendingDispose
+  assert.equal(afterDisposeText, '')
+  assert.deepEqual((await callHost(host, 'memory-receipts', { gameId: GAME })).entries, [])
+})
+
+test('记忆策略读取失败：回退经典并在账单记录原因，恢复后继续 LLM 召回', async () => {
+  const host = createFakeHost()
+  host.addTurn('第二轮正文：茶馆旧事。', 'v1', '进茶馆')
+  host.setRunTask(submitRows([fields(1, { summary: '旧事概要' })]))
+  await callHost(host, 'summarize', { gameId: GAME })
+  await callHost(host, 'set-memory-strategy', { gameId: GAME, strategy: 'llm' })
+
+  const originalReadGameData = host.tavern.readGameData
+  host.tavern.readGameData = async () => { throw new Error('模拟读取对局失败') }
+  let failedText = ''
+  try {
+    failedText = await host.turnSectionDef.text({ gameId: GAME, turn: 3, input: '读取失败', storyTurn: 3 })
+  } finally {
+    host.tavern.readGameData = originalReadGameData
+  }
+  assert.ok(failedText.includes('旧事概要'))
+  let receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 3 && entry.storyTurn === 3)
+  assert.equal(receipt.requestedStrategy, 'unknown')
+  assert.equal(receipt.strategy, 'classic')
+  assert.deepEqual(receipt.fallback, { from: 'memory-strategy', to: 'classic', reason: 'strategy_read_failed' })
+  assert.equal(receipt.llmRecall, undefined)
+
+  host.setRunTask(async () => ({ text: '<recall>AM0001(旧事)</recall>' }))
+  const recoveredText = await host.turnSectionDef.text({ gameId: GAME, turn: 4, input: '恢复', storyTurn: 4 })
+  assert.ok(recoveredText.includes('旧事概要'))
+  receipt = (await callHost(host, 'memory-receipts', { gameId: GAME })).entries.find(entry => entry.turn === 4 && entry.storyTurn === 4)
+  assert.equal(receipt.strategy, 'llm')
+  assert.equal(receipt.llmRecall.status, 'ok')
+})

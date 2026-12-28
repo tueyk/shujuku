@@ -221,6 +221,13 @@ window.__ModuleLoader__.load({
       missing_recall_tag: '输出缺少召回标签',
       no_valid_codes: '输出中没有有效的纪要编码',
       host_run_task_unavailable: '宿主不支持后台模型调用',
+      invalid_recall_tags: '输出召回格式不合法',
+      invalid_recall_content: '输出召回格式不合法',
+      invalid_recall_item: '输出召回条目格式不合法',
+      too_many_codes: '选中条数超过上限',
+      unknown_code: '选中了不存在的纪要编码',
+      duplicate_code: '选中了重复的纪要编码',
+      strategy_read_failed: '读取本局记忆策略失败',
     }
     const receiptListText = list => (Array.isArray(list) && list.length > 0 ? list.join('、') : '无')
     const receiptRowEntries = (keys, rows, labelOf = value => String(value)) => {
@@ -239,9 +246,11 @@ window.__ModuleLoader__.load({
       const maxTotal = Number.isFinite(budget.maxTotalChars) ? budget.maxTotalChars : '-'
       const parts = [
         formatLogTime({ at: entry?.recordedAt }),
-        entry?.fallback?.from === 'llm' && entry?.strategy === 'classic'
-          ? 'LLM 逻辑召回 → 回退经典'
-          : (entry?.strategyLabel || entry?.strategy || '未知策略'),
+        entry?.fallback?.reason === 'strategy_read_failed'
+          ? '记忆策略读取失败 → 回退经典'
+          : (entry?.fallback?.from === 'llm' && entry?.strategy === 'classic'
+              ? 'LLM 逻辑召回 → 回退经典'
+              : (entry?.strategyLabel || entry?.strategy || '未知策略')),
         `共 ${usedChars} 字 / 总容量 ${maxTotal} 字`,
         `${usedSections}/${maxSections} 段（单段上限 ${maxPer} 字）`,
       ]
@@ -288,6 +297,9 @@ window.__ModuleLoader__.load({
           : ''
         lines.push(`LLM 召回：${llm.status === 'ok' ? '成功' : '失败'}；候选 ${llm.candidateCount ?? 0} 条 / 目录 ${llm.catalogChars ?? 0} 字；耗时 ${llm.elapsedMs ?? 0} ms；选中：${selected}${fallbackReason ? `；回退经典：${fallbackReason}` : ''}`)
       }
+      if (entry?.fallback?.reason === 'strategy_read_failed') {
+        lines.push('策略回退：读取本局记忆策略失败，已回退经典完整注入。')
+      }
       return lines
     }
 
@@ -303,6 +315,10 @@ window.__ModuleLoader__.load({
     function Panel({ ui, gameId }) {
       const mountedRef = React.useRef(true)
       const receiptsRequestRef = React.useRef(0)
+      const settingsRequestRef = React.useRef(0)
+      const strategySaveRequestRef = React.useRef(0)
+      const gameIdRef = React.useRef(gameId)
+      gameIdRef.current = gameId
       const callRead = React.useCallback(async (path, args) => {
         for (let attempt = 0; ; attempt += 1) {
           try {
@@ -341,6 +357,7 @@ window.__ModuleLoader__.load({
       const [autoSummarize, setAutoSummarize] = React.useState(false)
       const [memoryStrategy, setMemoryStrategy] = React.useState('classic')
       const [strategyBusy, setStrategyBusy] = React.useState(false)
+      const [strategyLoaded, setStrategyLoaded] = React.useState(false)
       const [autoLoaded, setAutoLoaded] = React.useState(false)
       const [autoBusy, setAutoBusy] = React.useState(false)
       const [injectionSettings, setInjectionSettings] = React.useState(null)
@@ -423,23 +440,29 @@ window.__ModuleLoader__.load({
       }, [activeTab, loadReceipts])
 
       const loadSettings = React.useCallback(async () => {
-        if (!gameId) {
+        const requestId = ++settingsRequestRef.current
+        const requestedGameId = gameId
+        if (!requestedGameId) {
           if (mountedRef.current) {
             setAutoSummarize(false)
             setAutoLoaded(false)
             setMemoryStrategy('classic')
+            setStrategyLoaded(false)
           }
           return
         }
         try {
           const result = await callRead('settings', { gameId })
-          if (mountedRef.current) {
-            setAutoSummarize(result?.autoSummarize === true)
-            setMemoryStrategy(result?.memoryStrategy === 'llm' ? 'llm' : 'classic')
-            setAutoLoaded(true)
-          }
+          if (!mountedRef.current || settingsRequestRef.current !== requestId || gameIdRef.current !== requestedGameId) return
+          setAutoSummarize(result?.autoSummarize === true)
+          setMemoryStrategy(result?.memoryStrategy === 'llm' ? 'llm' : 'classic')
+          setAutoLoaded(true)
+          setStrategyLoaded(true)
         } catch {
-          if (mountedRef.current) setAutoLoaded(false)
+          if (mountedRef.current && settingsRequestRef.current === requestId && gameIdRef.current === requestedGameId) {
+            setAutoLoaded(false)
+            setStrategyLoaded(false)
+          }
         }
       }, [callRead, gameId])
 
@@ -604,6 +627,9 @@ window.__ModuleLoader__.load({
         setAutoSummarize(false)
         setMemoryStrategy('classic')
         setStrategyBusy(false)
+        setStrategyLoaded(false)
+        settingsRequestRef.current += 1
+        strategySaveRequestRef.current += 1
         setAutoLoaded(false)
         setAutoBusy(false)
         setInjectionSettings(null)
@@ -1237,27 +1263,31 @@ window.__ModuleLoader__.load({
       }
 
       const onChangeMemoryStrategy = async event => {
-        if (!gameId || strategyBusy) return
+        if (!gameId || strategyBusy || !strategyLoaded) return
+        const requestedGameId = gameId
         const next = event?.target?.value === 'llm' ? 'llm' : 'classic'
         if (next === memoryStrategy) return
+        const saveId = ++strategySaveRequestRef.current
         setStrategyBusy(true)
         setError('')
         setNotice('')
         try {
-          const result = await call(ui, 'set-memory-strategy', { gameId, strategy: next })
-          if (!mountedRef.current) return
+          const result = await call(ui, 'set-memory-strategy', { gameId: requestedGameId, strategy: next })
+          if (!mountedRef.current || gameIdRef.current !== requestedGameId || strategySaveRequestRef.current !== saveId) return
           const actual = result?.memoryStrategy === 'llm' ? 'llm' : 'classic'
           setMemoryStrategy(actual)
           setNotice(actual === 'llm' ? '本局已切换为 LLM 逻辑召回。' : '本局已切换为经典表格记忆。')
           loadLogs()
         } catch (err) {
-          if (mountedRef.current) {
+          if (mountedRef.current && gameIdRef.current === requestedGameId && strategySaveRequestRef.current === saveId) {
             setError(messageOf(err))
             setLogsOpen(true)
           }
-          await loadLogs()
+          if (gameIdRef.current === requestedGameId) await loadLogs()
         } finally {
-          if (mountedRef.current) setStrategyBusy(false)
+          if (mountedRef.current && gameIdRef.current === requestedGameId && strategySaveRequestRef.current === saveId) {
+            setStrategyBusy(false)
+          }
         }
       }
 
@@ -2076,7 +2106,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'sj-label' }, '当前对局策略'),
             h('select', {
               className: 'sj-input', 'aria-label': '记忆策略', 'data-memory-strategy': 'select',
-              disabled: !gameId || strategyBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
+              disabled: !gameId || !strategyLoaded || strategyBusy || summarizing || saving || resetting || deleting || !!deletingCode || !!editing || confirmReset || busyAfter,
               value: memoryStrategy,
               onChange: onChangeMemoryStrategy,
             },
@@ -2084,9 +2114,11 @@ window.__ModuleLoader__.load({
               h('option', { value: 'llm' }, 'LLM 逻辑召回'))),
           h('div', { className: 'sj-inject-hint' }, strategyBusy
             ? '正在保存策略…'
-            : memoryStrategy === 'llm'
-              ? '当前：LLM 逻辑召回。每轮正文前调用一次 DSH 酒馆默认模型，从全部纪要中选取相关条目；不注入大总结，失败时回退经典完整注入。'
-              : '当前：经典表格记忆。按现有规则注入未归纳纪要、大总结与其它数据。')),
+            : !strategyLoaded
+              ? '尚未读取到当前策略，请刷新重试。'
+              : memoryStrategy === 'llm'
+                ? '当前：LLM 逻辑召回。每轮正文前调用一次 DSH 酒馆默认模型，从全部纪要中选取相关条目；不注入大总结，失败时回退经典完整注入。'
+                : '当前：经典表格记忆。按现有规则注入未归纳纪要、大总结与其它数据。')),
         h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
           h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。DSH Tavern 的剧情前台压缩模式为「关闭」时本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),

@@ -2299,3 +2299,32 @@ test('client.js Panel 记忆账单：页签按需读取并展示策略、来源�
   }
   harness.unmount()
 })
+
+test('client.js Panel 记忆策略：设置读取失败时禁用选择并提示未读取，不冒充经典', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const ui = {
+    apiVersion: 2,
+    async callHost(route) {
+      if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') throw new Error('设置读取失败')
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  let tree = harness.render(render)
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = harness.render(render)
+  }
+  elementsOf(tree).find(el => el.props?.role === 'tab' && el.props['data-tab'] === 'settings').props.onClick()
+  tree = harness.render(render)
+  const select = elementsOf(tree).find(el => el.props?.['data-memory-strategy'] === 'select')
+  assert.ok(select)
+  assert.equal(select.props.disabled, true)
+  const text = textOf(tree)
+  assert.ok(text.includes('尚未读取到当前策略，请刷新重试。'))
+  assert.ok(!text.includes('当前：经典表格记忆'))
+  harness.unmount()
+})
