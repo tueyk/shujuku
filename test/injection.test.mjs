@@ -3,17 +3,12 @@ import assert from 'node:assert/strict'
 import {
   MAX_INJECTION_CHARS,
   MAX_INJECTION_SECTIONS,
-  TOGGLEABLE_TABLE_KEYS,
   buildInjectionBlocks,
   buildInjectionChunks,
   characterKeywords,
   findCharacterMatches,
   findChronicleMatches,
-  injectionSettingsView,
-  normalizeDisabledTables,
   packInjectionBlocks,
-  readDisabledTablesFromPluginData,
-  writeDisabledTablesToPluginData,
 } from '../lib/injection.mjs'
 
 function snapshot(overrides = {}) {
@@ -63,44 +58,6 @@ function snapshot(overrides = {}) {
   }
 }
 
-test('注入表清单：纪要表锁定，七张表可关闭；非法键、重复与纪要表键会被归一化丢弃', () => {
-  assert.deepEqual(TOGGLEABLE_TABLE_KEYS, [
-    'globalState', 'protagonist', 'options', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters',
-  ])
-  assert.deepEqual(normalizeDisabledTables([
-    'chronicle', 'unknown', 'protagonist', 'protagonist', 42, null, 'inventory',
-  ]), ['protagonist', 'inventory'])
-  const view = injectionSettingsView(['protagonist', 'unknown'])
-  assert.equal(view.available, true)
-  assert.deepEqual(view.tables.map(table => [table.key, table.locked, table.inject]), [
-    ['chronicle', true, true],
-    ['globalState', false, true],
-    ['protagonist', false, false],
-    ['options', false, true],
-    ['protagonistSkills', false, true],
-    ['inventory', false, true],
-    ['quests', false, true],
-    ['importantCharacters', false, true],
-  ])
-  assert.deepEqual(injectionSettingsView([], { available: false, reason: '未绑定人物卡' }), {
-    available: false, reason: '未绑定人物卡',
-    tables: view.tables.map(table => ({ ...table, inject: true })),
-  })
-})
-
-test('按卡存储：保留其它根字段与其它人物卡，关闭清空时移除该卡条目', () => {
-  const original = { theme: 'dark', injection: { cards: [{ cardId: 'card-a', disabled: ['quests'] }] } }
-  const next = writeDisabledTablesToPluginData(original, 'card-b', ['protagonist', 'chronicle', 'options'])
-  assert.deepEqual(next.theme, 'dark')
-  assert.deepEqual(readDisabledTablesFromPluginData(next, 'card-a'), ['quests'])
-  assert.deepEqual(readDisabledTablesFromPluginData(next, 'card-b'), ['protagonist', 'options'])
-  assert.equal(original.injection.cards.length, 1)
-  const restored = writeDisabledTablesToPluginData(next, 'card-a', [])
-  assert.deepEqual(readDisabledTablesFromPluginData(restored, 'card-a'), [])
-  assert.deepEqual(readDisabledTablesFromPluginData(restored, 'card-b'), ['protagonist', 'options'])
-  assert.equal(restored.injection.cards.some(card => card.cardId === 'card-a'), false)
-})
-
 test('注入渲染：六张最新表、经典常驻纪要正文、角色索引与关键词命中行按顺序生成', () => {
   const blocks = buildInjectionBlocks({ snapshot: snapshot(), scanText: '林默刚才提到 AM0002' })
   const text = blocks.join('\n\n')
@@ -125,23 +82,31 @@ test('注入渲染：六张最新表、经典常驻纪要正文、角色索引�
   assert.ok(text.indexOf('</记忆回溯>') < text.indexOf('# 重要角色表'))
 })
 
-test('注入渲染：关闭的表连同对应索引/关键词行一起不注入，经典纪要与大总结始终保留；空表不注入', () => {
-  const disabled = ['protagonist', 'protagonistSkills', 'inventory', 'quests', 'importantCharacters']
+test('注入渲染：模板删除的表连同对应索引/关键词行一起不注入；空表不注入，大总结始终保留', () => {
+  const scopedTemplate = {
+    sheets: [
+      { key: 'chronicle', builtin: true, name: '纪要', columns: [] },
+      { key: 'globalState', builtin: true, name: '全局数据', columns: [] },
+      { key: 'protagonist', builtin: true, name: '主角', columns: [] },
+      { key: 'options', builtin: true, name: '选项', columns: [] },
+      { key: 'protagonistSkills', builtin: true, name: '主角技能', columns: [] },
+      { key: 'inventory', builtin: true, name: '背包物品', columns: [] },
+      { key: 'quests', builtin: true, name: '任务与事件', columns: [] },
+    ],
+    removedBuiltins: ['importantCharacters'],
+  }
   const text = buildInjectionBlocks({
     snapshot: snapshot({
+      template: scopedTemplate,
       options: { option_1: '仅一项', option_2: '', option_3: '', option_4: '' },
       protagonistSkills: { rows: [] },
       inventory: { rows: [] },
     }),
-    disabled,
     scanText: '沈砚 林默 AM0001 AM0002',
   }).join('\n\n')
-  assert.ok(text.includes('# 全局数据表'))
-  assert.ok(text.includes('# 选项表'))
-  assert.ok(!text.includes('# 主角信息表'))
+  for (const title of ['# 全局数据表', '# 主角信息表', '# 选项表', '# 任务与事件表']) assert.ok(text.includes(title), `模板内启用的 ${title} 应附带`)
   assert.ok(!text.includes('# 主角技能表'))
   assert.ok(!text.includes('# 背包物品表'))
-  assert.ok(!text.includes('# 任务与事件表'))
   assert.ok(!text.includes('<已登场角色>'))
   assert.ok(!text.includes('# 重要角色表'))
   assert.ok(!text.includes('林默'))
@@ -149,22 +114,26 @@ test('注入渲染：关闭的表连同对应索引/关键词行一起不注入�
   assert.ok(text.includes('AM0002'))
   assert.ok(text.includes('主角在茶馆与掌柜会面。'))
 
+  const noChronicleTemplate = { sheets: scopedTemplate.sheets.filter(sheet => sheet.key !== 'chronicle'), removedBuiltins: ['chronicle', 'importantCharacters'] }
   const noChronicle = buildInjectionBlocks({
-    snapshot: snapshot({ chronicle: { rows: [] }, options: null }),
-    disabled: ['chronicle', 'globalState'],
+    snapshot: snapshot({ template: noChronicleTemplate, chronicle: { rows: [] }, options: null }),
   }).join('\n\n')
   assert.ok(noChronicle.includes('# 主角信息表'))
-  assert.ok(!noChronicle.includes('# 全局数据表'))
+  assert.ok(noChronicle.includes('# 全局数据表'))
   assert.ok(!noChronicle.includes('<记忆回溯>'))
+  assert.ok(!noChronicle.includes('# 选项表'))
 
   const empty = buildInjectionBlocks({ snapshot: { chronicle: { rows: [] } } })
   assert.deepEqual(empty, [])
 
   const withSummary = buildInjectionBlocks({
-    snapshot: snapshot({ bigSummaries: [{ row_id: 1, summary_text: '旧阶段已经完整归纳。' }] }),
+    snapshot: snapshot({
+      template: noChronicleTemplate,
+      chronicle: { rows: [] },
+      bigSummaries: [{ row_id: 1, summary_text: '旧阶段已经完整归纳。' }],
+    }),
   }).join('\n\n')
   assert.ok(withSummary.includes('<大总结>\n| 总结 |\n|---|\n| 旧阶段已经完整归纳。 |\n</大总结>'))
-  assert.ok(withSummary.indexOf('<记忆回溯>') < withSummary.indexOf('<大总结>'))
 })
 
 test('关键词匹配：纪要用编码索引，角色用姓名（含括号标注的简称，按逗号拆分）', () => {
@@ -253,4 +222,27 @@ test('超长大总结按安全边界拆成多段，每段不超过宿主 8000 �
   assert.equal((trickyText.match(/乙/g) || []).length, 3000)
   assert.equal((trickyText.match(/\\\|/g) || []).length, 3000)
   assert.equal((trickyText.match(/<br>/g) || []).length, 3000)
+})
+
+test('注入渲染：模板内的自定义表始终附带，遗留的按卡关闭字段不再生效；模板删除自定义表后才不附带', () => {
+  const template = {
+    sheets: [
+      { key: 'protagonist', builtin: true, name: '主角', columns: [] },
+      { key: 'relations', builtin: false, name: '人物志', columns: [{ key: 'name', name: '姓名' }, { key: 'note', name: '备注' }] },
+    ],
+  }
+  const snapshotCustom = snapshot({
+    template,
+    customTables: { relations: { rows: [{ name: '周伯', note: '茶馆掌柜' }] } },
+  })
+  // 旧版本可能留下 disabled；新逻辑不接收也不再尊重该字段，模板里有的表一律附带。
+  const text = buildInjectionBlocks({ snapshot: snapshotCustom, disabled: ['relations', 'protagonist'] }).join('\n\n')
+  assert.ok(text.includes('# 人物志表'))
+  assert.ok(text.includes('周伯'))
+  assert.ok(text.includes('# 主角信息表'))
+  const removedTemplate = { ...template, sheets: template.sheets.filter(sheet => sheet.key !== 'relations') }
+  const removed = buildInjectionBlocks({ snapshot: { ...snapshotCustom, template: removedTemplate } }).join('\n\n')
+  assert.ok(!removed.includes('人物志表'))
+  assert.ok(!removed.includes('周伯'))
+  assert.ok(removed.includes('# 主角信息表'))
 })
