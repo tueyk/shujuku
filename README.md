@@ -5,14 +5,14 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 ## 使用
 
 - 安装/更新：酒馆插件管理填写 `https://github.com/tueyk/shujuku/tree/test`；宿主侧代码更新后需重启/重载酒馆。固定分支安装下“更新”按钮一直显示（重新拉取 `test`），不是故障。
-- 运行前提：DSH Tavern 的剧情前台压缩模式必须为「关闭」，且宿主提供 `contextCompaction` 与 `historyWindow` 公开接口（`capabilities` 均为 `1`）。任一不满足时插件不运行：面板只显示阻塞提示，读取、整理、注入都不执行，历史窗口回调返回“不限制”。前台压缩设为手动/每 N 轮/达到 X% 均不算关闭。宿主重启、热更新或页面刚打开导致处理函数尚未挂载/网络短暂不可达（`Failed to fetch`、`没有名为 shujuku/… 的插件处理函数`、查询暂时无法确认或接口暂未提供）时，打开面板只读调用自动退避重试（约 4 秒）；重试耗尽才显示阻塞提示，不再按旧版放行后留下“Failed to fetch”和默认窗口的半截面板。不会自动重试写入类操作。
-- 面板：侧栏「数据库」。顶部有复制数据、下载数据、导入表格、刷新、重置本局纪要、重置数据库、整理数据；底部为可折叠调试日志。操作栏下方是页签：纪要（默认，大总结与纪要列表）、数据表（七张非纪要表）、自定义表、模板、更新配置（含每轮自动整理开关与选表）、表格锁定、偏好设置（经典记忆窗口与随正文附带的数据）；同一时间只显示当前页签内容，切换页签保留各页正在编辑的草稿；操作栏、错误提示、二次确认与调试日志在任何页签都可见。数据表页签的只读视图逐字段列出中文名与值，不显示英文键名；多行表按字段分行，空值显示「—」；主角与重要角色的可选性别、年龄锚点在数据存在时一并显示，年龄锚点显示为可读文本。表卡显示“第 N 楼更新”；时间记录、提示也只用可见楼层号，不显示内部轮次编号。重置二次确认紧贴顶部操作栏下方。另有全局「经典记忆窗口」设置（所有对局共用）：可见纪要窗口 1–200 条、默认 15；保留最近未压缩正文 0–100 轮、默认 5。大总结在面板内只读展示，不混入八张可编辑表；被归纳的纪要行在面板仍可见并标注“已归纳”。打开面板期间宿主压缩模式变化，下一次刷新/轮询可见读取失败时会重新查询门控并切到阻塞视图；阻塞视图提供「重新检查」，恢复条件后重新加载。
+- 运行前提：宿主须提供插件接口 v8、上下文压缩策略能力 `compactionPolicy`（`capabilities.compactionPolicy === 1` 且 `ctx.tavern.compactionPolicy` 可注册）与正文历史窗口（`capabilities.historyWindow === 1`）。不兼容没有 `compactionPolicy` 的旧宿主，也不再依赖 `getContextCompaction()` 等旧查询。插件有「总开关」和「单局开关」：总开关默认关，关闭时全部功能不运行（不声明策略、不读取、不整理、不注入，历史窗口返回不限制）；单局开关是每局一份的持久设置，决定该局是否由 shujuku 接管。总开关打开时，当时已有的对局单局默认关，之后新建的对局默认开；总开关关着期间新建的对局默认关；总开关关闭不清除单局设置，重开后保留（开着期间新建、初始为开的对局仍为开）。总开关关着时单局开关仍可在面板查看和修改（仅作预配置，不生效）。关闭总开关或本局开关时，正在进行的整理与补全大总结会立即中止，结果不保存。宿主对局列表读取失败或查不到该对局创建时间时，该局默认关且不声明接管策略，避免把既存对局误判为新局。任一条件不满足时插件不运行，面板只显示阻塞提示、总开关、本局开关与「重新检查」。宿主重启、热更新或页面刚打开导致处理函数尚未挂载/网络短暂不可达（`Failed to fetch`、`没有名为 shujuku/… 的插件处理函数`、查询暂时无法确认或接口暂未提供）时，打开面板只读调用自动退避重试（约 4 秒）；重试耗尽才显示阻塞提示，不再按旧版放行后留下“Failed to fetch”和半截面板。不会自动重试写入类操作。
+- 面板：侧栏「数据库」。顶部有复制数据、下载数据、导入表格、刷新、重置本局纪要、重置数据库、整理数据；底部为可折叠调试日志。操作栏下方是页签：纪要（默认，大总结与纪要列表）、数据表（七张非纪要表）、自定义表、模板、更新配置（含每轮自动整理开关与选表）、表格锁定、偏好设置（记忆接管开关、经典记忆窗口与随正文附带的数据）；同一时间只显示当前页签内容，切换页签保留各页正在编辑的草稿；操作栏、错误提示、二次确认与调试日志在任何页签都可见。数据表页签的只读视图逐字段列出中文名与值，不显示英文键名；多行表按字段分行，空值显示「—」；主角与重要角色的可选性别、年龄锚点在数据存在时一并显示，年龄锚点显示为可读文本。表卡显示“第 N 楼更新”；时间记录、提示也只用可见楼层号，不显示内部轮次编号。重置二次确认紧贴顶部操作栏下方。另有全局「经典记忆窗口」设置（所有对局共用）：可见纪要窗口 1–200 条、默认 15；保留最近未压缩正文 0–100 轮、默认 5。大总结在面板内只读展示，不混入八张可编辑表；被归纳的纪要行在面板仍可见并标注“已归纳”。打开面板期间开关或宿主能力变化，下一次刷新/轮询可见读取失败时会重新查询门控并切到阻塞视图；阻塞视图仍可操作两个开关，并提供「重新检查」，恢复条件后重新加载。
 - 八张表：纪要、全局数据、主角、选项、主角技能、背包物品、任务与事件、重要角色。「整理数据」在后台模型的同一次 `chronicle_submit` 调用中一并整理全部八张表。首次整理或重置数据库后没有旧表快照时，八项都必须显式提交：多行表无内容交空数组 `[]`，对象字段按必填项填写，漏交或传 null 会被校验拒绝并退回模型重试；已有旧快照的表才可在后续整理中省略并沿用上一条，显式空数组清空多行表。任一表校验失败整次不写入。面板均可手工编辑/新建（整表替换），编辑/删除单条纪要与重置纪要不改其它表、不改大总结与隐藏状态。
 - 固定经典大总结：整理时仅当整理前当前可见纪要条数达到可见纪要窗口，模型才可在同一次工具调用中额外提交一条 `big_summary` 纯文本阶段总结；未达窗口、空文本或类型不对会被拒绝，模型可修正后重提。摘要成功追加时，服务自动把本次整理前已可见的纪要标为已归纳（隐藏），同轮新写入的纪要仍可见；模型未提交总结时只按规则跟进，不隐藏、不强迫超额。整理提示词提供整理前全部可见纪要（编码索引、时间跨度、地点、概览、正文），不受最后 3 条限制；隐藏行不提供。单条大总结不在插件层设字数上限，但整条按轮记录仍受宿主 64 KB 上限约束，超限整次拒绝且不截断、不写入。新整理只提供可见纪要给模型与注入，隐藏行仍保留在存档中可编辑/导出。
 - 旧数据首次溢出：旧版已有可见纪要超过当前窗口且没有大总结/隐藏状态与本线经典初始化标记时，面板提示并在玩家确认后按批次调用后台模型补全阶段大总结（每批 `clamp(可见纪要窗口, 5, 25)` 条）；只隐藏被补总结的较早溢出纪要，最近窗口内的纪要仍可见。确认前手动或自动整理会被拒绝，补全成功后正常整理接续追加行号。初始化标记随当前可见线的按轮记录保存，只在新局从空纪要首次整理、补总结成功或 v2 导入时写入，普通整理不会给旧数据提前写；回退/重生成/分叉后按当前线仍有效的记录重新判断，旧线会重新提示。
 - 重置：`重置本局纪要` 只清当前线纪要、整理进度、大总结与隐藏状态，保留其它七表、时间记录与设置；同时覆盖补总结或 v2 导入留下的、只有经典状态而没有纪要表的记录。`重置数据库` 先二次确认，再清空当前线全部八表、大总结、隐藏状态、时间记录/基线与年龄锚点，保留聊天正文、其它对局/分支、自动整理设置、全局经典窗口与按人物卡的注入设置。重置数据库后可重新整理全部可见剧情并重新提交首次基线。两者只作用于当前可见剧情线，逐记录覆盖、非跨轮事务。
 - 自动整理（默认关，按局保存）：开启时若已有非开场白剧情且空闲会立即补整理；之后回合结算触发，进行中再有回合结束会排队，失败不重试、不影响正文。开启后每次整理完自动刷新视图（5 秒静默轮询；编辑、确认、保存、校准期间暂停）。
-- 历史窗口：插件通过公开 `historyWindow` 注册回调，按当前全局设置返回保留最近原文的轮数 R；宿主只裁剪发给正文模型的未压缩历史消息，不删改存档、面板与 `getHistory`，不裁人物卡、世界书、状态、本轮输入与插件段落。前台压缩关闭且窗口有效时，宿主不带旧压缩摘要卷，只留最近 R 轮原文；R=0 不带往轮原文。当前版本正文原文窗口不替代纪要整理，尚未整理的旧剧情不会自动补纪要。
+- 历史窗口：插件通过公开 `historyWindow` 注册回调，按当前全局设置返回保留最近原文的轮数 R；宿主只裁剪发给正文模型的未压缩历史消息，不删改存档、面板与 `getHistory`，不裁人物卡、世界书、状态、本轮输入与插件段落。窗口有效时只留最近 R 轮未压缩原文，R=0 不带往轮原文。插件对已启用接管的对局通过 `compactionPolicy` 只声明前台 `foreground: { mode: 'off' }`（不声明后台）；这只停止宿主的自动压缩与超限恢复，玩家仍可从宿主入口手动压缩，已有的宿主摘要卷也不会被插件排除，详见「已知限制」。当前版本正文原文窗口不替代纪要整理，尚未整理的旧剧情不会自动补纪要。
 - 复制/下载/导入：`复制数据` 输出 `shujuku-data-export` v2 JSON（当前视图/八表快照 + `bigSummaries` + `hiddenRowIds`）；`下载数据` 存为 `shujuku-<gameId>-t<turn>.json`；`导入表格` 从剪贴板读取 v1/v2，确认后恢复导出中非空的七张非纪要表到当前轮次，保留纪要/进度，空表不覆盖；v2 还会用导出的大总结与隐藏状态覆盖当前经典记忆状态，v1 不改现有经典记忆。非法字段整次拒绝且不写入。角色卡可复制角色索引，单条纪要可复制纯文本。均不写宿主世界书。
 - 随正文附带设置：面板展示「随正文附带的数据」，按人物卡保存默认值（同一人物卡的对局共用，不随单局存档走）。纪要表与大总结固定附带不可关闭，全局数据表、主角信息表、选项表、主角技能表、背包物品表、任务与事件表与重要角色表可单独取消；取消后只影响正文附带，不影响整理、保存、读取、编辑、复制下载导入或其他功能。未绑定人物卡或宿主不支持按卡插件数据时保持全部注入并禁用开关。
 - 注入：每轮按当前可见剧情线重新计算，通过 `turnSection`（`chronicle`、`chronicle-01` … 共 32 段，`writingReference: true`）直接进入正文请求；不生成也不修改宿主世界书条目。单段不超过宿主 8000 字，按完整表块/表行边界装入分段，超过 32 段上限时在末段注明其余文本字数未列出。单条超长大总结按渲染后 6500 字预算拆成多行并在每段重复表头，不丢内容、单段不超 8000 字。注入或读取注入设置失败不影响正文生成。
@@ -62,12 +62,12 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 ## 存储与接口
 
 - 按轮数据：仅纪要时保存旧 `chronicle-delta`；多表保存 `{version:2, kind:'shujuku-data', tables:{...}}`（≤64 KB/轮）。经典记忆按轮追加存储：`classicSummary` 只保存当轮新增的大总结行（带清空标记，重置后在当轮继续追加），`classicState` 保存该轮更新后的完整隐藏编码索引，`classicMode` 保存本线经典初始化标记；读取按当前可见剧情线聚合，回退/分叉/换版本只读该线有效记录。重置以空/清空标记覆盖，不删原记录。日志仅进程内存 ≤120 条，不写文件。
-- 全局窗口设置存在插件自己的插件数据 `classicSettings` 中（与按人物卡的 `injection`、模板预设库 `shujukuTemplateLibrary`、全局更新配置 `updateSettings` 分开，保存时保留未知根字段）；按人物卡保存的注入设置存 `readPluginData` / `savePluginData`（宿主提供 `updatePluginData` 时优先原子更新），保存时保留其它根字段与其它人物卡条目；不写宿主文件或世界书。读取全局窗口设置失败时不使用默认 15/5：历史窗口返回“不限制”，整理、补总结与设置读取报错且不写状态。
-- 对局数据（`readGameData`/`saveGameData`）保存自动整理开关 `autoSummarize`、模板选择 `template`、锁 `locks`、手动整理选表 `manualSelectedTables`。按轮记录信封新增可选键 `customTables`（自定义表行数据）与 `updateMeta`（每表更新到的可见楼层 `floors`）；旧的只有 `chronicle` 的按轮记录格式不变，首轮/老数据缺少这些键时按无自定义表、未记录楼层处理。
-- 浏览器面板不依赖 npm：`client.js` 通过 `window.__ModuleLoader__.load` 挂载 React；宿主入口 `index.mjs` 注册 `read/summarize/classic-backfill/update/delete/reset/reset-database/settings/set-auto/classic-settings/set-classic-settings/injection-settings/set-injection/logs/host-status`、`update-global/update-protagonist/update-options/update-skills/update-inventory/update-quests/update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 与多段 `turnSection`、`historyWindow`、`onTurnSettled`。宿主 `tavern.handle` 只允许小写字母、数字及 `. _ : / -`。
+- 全局窗口设置与压缩接管总开关存在插件自己的插件数据中（`classicSettings`、`compactionControl`，与按人物卡的 `injection`、模板预设库 `shujukuTemplateLibrary`、全局更新配置 `updateSettings` 分开，保存时保留未知根字段）。`compactionControl` 存总开关状态与总开关开着的时间段，用来判断对局新建时是否落在开着期间。按人物卡保存的注入设置存 `readPluginData` / `savePluginData`（宿主提供 `updatePluginData` 时优先原子更新），保存时保留其它根字段与其它人物卡条目；不写宿主文件或世界书。读取全局窗口设置失败时不使用默认 15/5：历史窗口返回“不限制”，整理、补总结与设置读取报错且不写状态。
+- 对局数据（`readGameData`/`saveGameData`）保存自动整理开关 `autoSummarize`、本局接管开关 `compactionEnabled`（未设置时按默认规则判定）、模板选择 `template`、锁 `locks`、手动整理选表 `manualSelectedTables`；同一局的整局数据读改写按对局串行保存，避免并发保存互相覆盖字段。按轮记录信封新增可选键 `customTables`（自定义表行数据）与 `updateMeta`（每表更新到的可见楼层 `floors`）；旧的只有 `chronicle` 的按轮记录格式不变，首轮/老数据缺少这些键时按无自定义表、未记录楼层处理。
+- 浏览器面板不依赖 npm：`client.js` 通过 `window.__ModuleLoader__.load` 挂载 React；宿主入口 `index.mjs` 注册 `read/summarize/classic-backfill/update/delete/reset/reset-database/settings/set-auto/classic-settings/set-classic-settings/injection-settings/set-injection/logs/host-status/compaction-settings/set-compaction-master/set-game-compaction`、`update-global/update-protagonist/update-options/update-skills/update-inventory/update-quests/update-characters`、`restore-tables`、`update-elapsed`、`calibrate-time` 与多段 `turnSection`、`historyWindow`、`onTurnSettled`，具备能力时注册 `compactionPolicy`。`host-status` 与三个开关接口不受运行门控约束，其余业务接口受门控。宿主 `tavern.handle` 只允许小写字母、数字及 `. _ : / -`。
 - 模板/锁定/更新配置接口：`templates`（返回全局模板库、当前对局生效模板及其来源模式）、`save-template-preset`、`delete-template-preset`、`set-active-template`、`set-game-template`（返回被移除/新增/继承的表名）、`update-custom-table`、`update-config`、`set-update-settings`、`set-manual-tables`、`locks`、`set-lock`、`save-locks`。这些接口都受运行门控约束。
-- 需要宿主插件接口 v8，且开放按轮分页（`turnDataPage`）、压缩状态查询（`contextCompaction`）、正文历史窗口（`historyWindow`）与可读取插件数据（`readPluginData` 读全局经典设置；缺失或读取失败时按上条处理）；按卡注入设置另需 `getGameCardId` 与 `readPluginData` / `savePluginData`（有 `updatePluginData` 时优先），缺失或对局未绑定人物卡时保持全部注入。历史窗口与压缩运行前提见上；全部实际运行还需宿主已发布对应接口实现。
-- 目录：`lib/chronicle.mjs` 纪要与提示词；`lib/classic.mjs` 固定经典模式纯逻辑（全局窗口、大总结增量、隐藏状态、补总结计划与解析）；`lib/templates.mjs` 模板/自定义表/锁定/更新配置纯逻辑；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/injection.mjs` 表级注入开关、渲染与分段；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
+- 需要宿主插件接口 v8，且开放上下文压缩策略（`compactionPolicy`）、正文历史窗口（`historyWindow`）、按轮分页（`turnDataPage`）与插件数据（`readPluginData` / `savePluginData`，有 `updatePluginData` 时优先；对局整体数据用 `readGameData` / `saveGameData`；`listGames` 用于判断对局新建时间）。`resolve` 对不能立刻确定的新局最多等待约 250 毫秒读取对局列表，超时先交还宿主策略并在后台继续刷新；同一局暂时查不到时短时间内不重复读取列表。按卡注入设置另需 `getGameCardId` 与 `readPluginData` / `savePluginData`，缺失或对局未绑定人物卡时保持全部注入。没有 `compactionPolicy` 或读不到插件数据里的开关设置时插件不运行。
+- 目录：`lib/compaction.mjs` 压缩接管总开关/单局开关/默认判定纯逻辑；`lib/chronicle.mjs` 纪要与提示词；`lib/classic.mjs` 固定经典模式纯逻辑（全局窗口、大总结增量、隐藏状态、补总结计划与解析）；`lib/templates.mjs` 模板/自定义表/锁定/更新配置纯逻辑；`lib/timekeeping.mjs` 时间/年龄纯函数；`lib/injection.mjs` 表级注入开关、渲染与分段；`lib/global-state.mjs`、`protagonist.mjs`、`options.mjs`、`skills.mjs`、`inventory.mjs`、`quests.mjs`、`characters.mjs` 各表；`lib/storage.mjs` 信封；`lib/service.mjs` 业务与宿主接口；`lib/logger.mjs` 日志；`test/` 测试。
 
 ## 已知限制（模板、锁定、更新配置）
 
@@ -76,11 +76,17 @@ DSH Tavern 独立插件：把《龙血玄黄·数据库》的八张默认表移�
 - 锁定只覆盖插件自己的整理与面板手工编辑/导入，不防护宿主侧直接改存档或其它插件；自定义表当前无「复制数据/导入表格」通道，锁同样用于校验其手工编辑与模型整理。
 - 更新配置的分组同批、上下文深度、SQL 模板、按 token 阈值未纳入本期；自定义表不显示按人物卡注入开关（始终随 `<最新数据与记录>` 注入），也不参与世界书导出。
 
+## 已知限制（压缩接管边界）
+
+- 插件通过 `compactionPolicy` 只声明前台 `foreground: { mode: 'off' }`，不声明后台；后台沿用宿主设置。声明 `off` 只停止宿主的自动压缩与超限恢复，**不会阻止玩家手动压缩**：通过宿主自带的压缩上下文入口手动压缩仍会执行并生成或更新宿主摘要卷。
+- 存档里已有的宿主摘要卷不会被插件删除或排除；当前宿主实现下历史窗口仍会携带摘要卷。宿主摘要卷与插件注入的纪要、大总结、最近 R 轮原文会同时进入模型请求，插件不做去重、不做优先级，可能重复或矛盾并增加上下文占用。
+- 开启接管的对局请不要使用宿主自带的压缩上下文入口；已有宿主摘要卷的对局请谨慎开启，或换新局/清理后再用。本边界为 2026-12-28 危晓拍板接受，不修宿主。
+
 ## 开发与测试
 
 ```sh
-node --test test/*.test.mjs
+node --test --test-isolation=none test/*.test.mjs
 ```
 
 - 分支：`main` 与 `test` 从独立骨架 `c73ea3e` 起步；日常开发在 `test`；上游 2.2.2（`AlbusKen/shujuku` `93dde3e`）固定在 `upstream`（`58261de`），只读对照。
-- 真实酒馆已完成基础面板与手动整理验收；宿主 `contextCompaction` 与 `historyWindow` 接口已发布并同步本机 CLI，固定经典模式、窗口设置、大总结/隐藏状态与运行门控已完成代码自测，完整真机手工核对项见项目文档 `10_设计/20261223-1416-大肥鱼-真实宿主验收清单.md`（不在源码仓内）。
+- 当前自动化测试覆盖总开关/单局开关默认与持久、运行门控、历史窗口、compactionPolicy 声明、面板开关交互与既有功能；新宿主的真实酒馆手工验收尚未进行，完整真机手工核对项以项目文档为准。

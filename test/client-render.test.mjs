@@ -1211,15 +1211,18 @@ test('client.js Panel：未绑定人物卡时展示原因，全部保持勾选�
   harness.unmount()
 })
 
-test('client.js Panel：运行门控不通过时只显示阻塞提示，不读取数据或设置', async () => {
+test('client.js Panel：运行门控不通过时只显示阻塞提示与开关，不读取业务数据', async () => {
   const { harness, Panel } = loadPanelModule()
   const calls = []
-  const reason = 'DSH Tavern 的剧情前台压缩模式不是「关闭」，本插件不运行。请先把前台压缩设为关闭。'
+  const reason = '插件总开关未开启，本插件不运行。请在数据库面板打开总开关。'
   const ui = {
     apiVersion: 2,
     async callHost(route) {
       calls.push(route)
       if (route === 'shujuku/host-status') return { allowed: false, reason }
+      if (route === 'shujuku/compaction-settings') {
+        return { ok: true, hostSupports: true, masterEnabled: false, gameSetting: false, gameEffective: false, explicit: null }
+      }
       throw new Error(`门控未通过不应调用：${route}`)
     },
   }
@@ -1232,8 +1235,11 @@ test('client.js Panel：运行门控不通过时只显示阻塞提示，不读�
   const text = textOf(tree)
   assert.ok(text.includes('数据库'))
   assert.ok(text.includes(reason))
+  assert.ok(text.includes('总开关（整个插件）'))
+  assert.ok(text.includes('本局由数据库接管'))
+  assert.ok(text.includes('请勿使用酒馆自带的压缩上下文入口'))
   assert.ok(!text.includes('读取中…'))
-  assert.deepEqual(calls, ['shujuku/host-status'])
+  assert.deepEqual(calls, ['shujuku/host-status', 'shujuku/compaction-settings'])
   harness.unmount()
 })
 
@@ -1255,6 +1261,9 @@ test('client.js Panel：经典窗口可保存，大总结只读展示，已归�
     async callHost(route, args) {
       calls.push({ route, args: args === undefined ? undefined : structuredClone(args) })
       if (route === 'shujuku/host-status') return { allowed: true, reason: '' }
+      if (route === 'shujuku/compaction-settings') {
+        return { ok: true, hostSupports: true, masterEnabled: true, gameSetting: true, gameEffective: true, explicit: null }
+      }
       if (route === 'shujuku/read') return structuredClone(view)
       if (route === 'shujuku/logs') return { entries: [] }
       if (route === 'shujuku/settings') return { autoSummarize: false }
@@ -1299,7 +1308,7 @@ test('client.js Panel：经典窗口可保存，大总结只读展示，已归�
     tree = harness.render(render)
   }
   const saveCall = calls.find(call => call.route === 'shujuku/set-classic-settings')
-  assert.deepEqual(saveCall.args, { patch: { recentChronicleRows: 8, historyRounds: 0 } })
+  assert.deepEqual(saveCall.args, { gameId: 'g1', patch: { recentChronicleRows: 8, historyRounds: 0 } })
   text = textOf(tree)
   assert.ok(text.includes('经典记忆窗口已保存'))
   assert.ok(text.includes('当前生效：可见纪要窗口 8 条，保留最近正文 0 轮。'))
@@ -1550,8 +1559,193 @@ test('client.js Panel：运行门控查询持续失败时不按旧版兜底放�
   const text = textOf(tree)
   assert.ok(text.includes('无法确认酒馆运行条件，请点击「重新检查」。'))
   assert.ok(text.includes('重新检查'))
-  assert.deepEqual(calls, ['shujuku/host-status'])
+  assert.deepEqual(calls, ['shujuku/host-status', 'shujuku/compaction-settings'])
   harness.unmount()
+})
+
+test('client.js Panel：总开关与单局开关可在阻塞状态操作，开启生效后加载数据，关闭总开关保留单局设置', async () => {
+  const { harness, Panel } = loadPanelModule()
+  const calls = []
+  let master = false
+  let gameOn = false
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      calls.push({ route, args: args === undefined ? undefined : structuredClone(args) })
+      if (route === 'shujuku/host-status') {
+        if (!master) return { allowed: false, reason: '插件总开关未开启，本插件不运行。请在数据库面板打开总开关。', masterEnabled: false, gameEnabled: false, hostSupports: true }
+        if (!gameOn) return { allowed: false, reason: '本局尚未开启数据库接管，本插件不运行。请在数据库面板打开本局开关。', masterEnabled: true, gameEnabled: false, hostSupports: true }
+        return { allowed: true, reason: '', masterEnabled: true, gameEnabled: true, hostSupports: true }
+      }
+      if (route === 'shujuku/compaction-settings') {
+        return { ok: true, hostSupports: true, masterEnabled: master, gameId: 'g1', gameSetting: gameOn, gameEffective: master && gameOn, explicit: gameOn ? true : null, defaultEnabled: false }
+      }
+      if (route === 'shujuku/set-compaction-master') {
+        assert.equal(args.gameId, 'g1')
+        master = args.enabled === true
+        return await ui.callHost('shujuku/compaction-settings', { gameId: 'g1' })
+      }
+      if (route === 'shujuku/set-game-compaction') {
+        assert.equal(args.gameId, 'g1')
+        gameOn = args.enabled === true
+        return await ui.callHost('shujuku/compaction-settings', { gameId: 'g1' })
+      }
+      if (!(master && gameOn)) throw new Error(`阻塞时不应调用业务接口：${route}`)
+      if (route === 'shujuku/read') return structuredClone(fullView())
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: false }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '当前对局未绑定人物卡，保持全部注入。', tables: [] }
+      if (route === 'shujuku/templates') return { ok: true, template: { sheets: [] }, presets: [], activePreset: '默认模板' }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const render = () => Panel({ ui, gameId: 'g1' })
+  const flush = async (tree) => {
+    for (let i = 0; i < 8; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tree = harness.render(render)
+    }
+    return tree
+  }
+  const inputByData = (tree, key) => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-compaction-' + key] === '1')
+  let tree = await flush(harness.render(render))
+  let text = textOf(tree)
+  assert.ok(text.includes('插件总开关未开启'))
+  assert.ok(text.includes('请勿使用酒馆自带的压缩上下文入口'))
+  assert.ok(text.includes('已有') || text.includes('已有的压缩摘要也无法由本插件排除'))
+  assert.ok(!calls.some(call => call.route === 'shujuku/read'))
+  assert.equal(inputByData(tree, 'master').props.checked, false)
+  assert.equal(inputByData(tree, 'game').props.checked, false)
+
+  await inputByData(tree, 'master').props.onChange({ target: { checked: true } })
+  tree = await flush(harness.render(render))
+  text = textOf(tree)
+  assert.ok(calls.some(call => call.route === 'shujuku/set-compaction-master' && call.args.enabled === true && call.args.gameId === 'g1'))
+  assert.ok(text.includes('本局尚未开启数据库接管'))
+  assert.equal(inputByData(tree, 'master').props.checked, true)
+  assert.equal(inputByData(tree, 'game').props.checked, false)
+  assert.ok(!calls.some(call => call.route === 'shujuku/read'))
+
+  await inputByData(tree, 'game').props.onChange({ target: { checked: true } })
+  tree = await flush(harness.render(render))
+  text = textOf(tree)
+  assert.ok(calls.some(call => call.route === 'shujuku/set-game-compaction' && call.args.enabled === true && call.args.gameId === 'g1'))
+  assert.ok(calls.some(call => call.route === 'shujuku/read'))
+  assert.ok(text.includes('茶馆会面'))
+  assert.equal(inputByData(tree, 'master').props.checked, true)
+  assert.equal(inputByData(tree, 'game').props.checked, true)
+  assert.ok(text.includes('本局已由数据库接管'))
+
+  // 运行中关闭总开关：硬闸生效切到阻塞视图，单局设置保留
+  await inputByData(tree, 'master').props.onChange({ target: { checked: false } })
+  tree = await flush(harness.render(render))
+  text = textOf(tree)
+  assert.ok(calls.some(call => call.route === 'shujuku/set-compaction-master' && call.args.enabled === false))
+  assert.ok(text.includes('插件总开关未开启'))
+  assert.equal(inputByData(tree, 'master').props.checked, false)
+  assert.equal(inputByData(tree, 'game').props.checked, true)
+  assert.ok(text.includes('单局开关仅作预配置'))
+  harness.unmount()
+})
+
+test('client.js Panel：轮询发现门控关闭后刷新开关状态，不在陈旧勾选上做反操作', async () => {
+  const { harness, Panel } = loadPanelModule()
+  let master = true
+  let gameOn = true
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      if (route === 'shujuku/host-status') {
+        if (!master) return { allowed: false, reason: '插件总开关未开启，本插件不运行。请在数据库面板打开总开关。', masterEnabled: false, gameEnabled: false, hostSupports: true }
+        if (!gameOn) return { allowed: false, reason: '本局尚未开启数据库接管，本插件不运行。请在数据库面板打开本局开关。', masterEnabled: true, gameEnabled: false, hostSupports: true }
+        return { allowed: true, reason: '', masterEnabled: true, gameEnabled: true, hostSupports: true }
+      }
+      if (route === 'shujuku/compaction-settings') {
+        return {
+          ok: true, hostSupports: true, masterEnabled: master, gameId: args?.gameId || null,
+          gameSetting: gameOn, gameEffective: master && gameOn, explicit: gameOn ? true : null, defaultEnabled: false,
+        }
+      }
+      if (route === 'shujuku/set-compaction-master') {
+        master = args.enabled === true
+        return await ui.callHost('shujuku/compaction-settings', args)
+      }
+      if (route === 'shujuku/set-game-compaction') {
+        gameOn = args.enabled === true
+        return await ui.callHost('shujuku/compaction-settings', args)
+      }
+      if (route === 'shujuku/read') {
+        if (!(master && gameOn)) {
+          throw Object.assign(new Error('插件总开关未开启，本插件不运行。请在数据库面板打开总开关。'), { code: 'SHUJUKU_HOST_GATE' })
+        }
+        return structuredClone(fullView())
+      }
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: true }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
+      if (route === 'shujuku/templates') return { ok: true, template: { sheets: [] }, presets: [], activePreset: '默认模板' }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const longTimers = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 5000) {
+      const id = longTimers.length + 1
+      longTimers.push({ id, fn, cancelled: false })
+      return id
+    }
+    return originalSetTimeout(fn, ms, ...args)
+  }
+  globalThis.clearTimeout = id => {
+    const entry = typeof id === 'number' ? longTimers.find(item => item.id === id) : null
+    if (entry) {
+      entry.cancelled = true
+      return
+    }
+    return originalClearTimeout(id)
+  }
+  try {
+    const render = () => Panel({ ui, gameId: 'g1' })
+    const inputByData = (tree, key) => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-compaction-' + key] === '1')
+    const settle = async () => {
+      let tree = harness.render(render)
+      for (let i = 0; i < 8; i += 1) {
+        await new Promise(resolve => originalSetTimeout(resolve, 0))
+        tree = harness.render(render)
+      }
+      return tree
+    }
+    let tree = await settle()
+    assert.ok(textOf(tree).includes('茶馆会面'))
+    assert.equal(inputByData(tree, 'master').props.checked, true)
+    assert.equal(longTimers.length, 1)
+
+    // 面板外的改动使总开关关闭；下一次轮询读业务数据失败后应切到阻塞视图并刷新为真实开关状态
+    master = false
+    await longTimers[0].fn()
+    tree = await settle()
+    const text = textOf(tree)
+    assert.ok(text.includes('插件总开关未开启'))
+    assert.equal(inputByData(tree, 'master').props.checked, false)
+    assert.equal(inputByData(tree, 'game').props.checked, true)
+    assert.ok(text.includes('单局开关仅作预配置'))
+    assert.ok(!text.includes('本局已由数据库接管'))
+
+    // 此时点击总开关应重新开启，而不是按陈旧状态再次发送关闭
+    await inputByData(tree, 'master').props.onChange({ target: { checked: true } })
+    tree = await settle()
+    assert.equal(master, true)
+    assert.equal(inputByData(tree, 'master').props.checked, true)
+    assert.ok(textOf(tree).includes('茶馆会面'))
+    harness.unmount()
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  }
 })
 
 test('client.js Panel 页签：默认显示纪要页签，点击页签只显示对应面板', async () => {

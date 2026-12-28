@@ -260,6 +260,9 @@ window.__ModuleLoader__.load({
       const [calibrateDraft, setCalibrateDraft] = React.useState('')
       const [calibrateSaving, setCalibrateSaving] = React.useState(false)
       const [hostGate, setHostGate] = React.useState(null)
+      const [compactionSettings, setCompactionSettings] = React.useState(null)
+      const [compactionBusy, setCompactionBusy] = React.useState(false)
+      const compactionSettingsRequestRef = React.useRef(0)
       const [classicSettings, setClassicSettings] = React.useState(null)
       const [classicDrafts, setClassicDrafts] = React.useState({ recentChronicleRows: '15', historyRounds: '5' })
       const [classicBusy, setClassicBusy] = React.useState(false)
@@ -288,16 +291,17 @@ window.__ModuleLoader__.load({
       }, [])
 
       const loadLogs = React.useCallback(async () => {
+        if (!gameId) return
         setLogsBusy(true)
         try {
-          const result = await callRead('logs', { limit: 100 })
+          const result = await callRead('logs', { gameId, limit: 100 })
           if (mountedRef.current) setLogs(Array.isArray(result?.entries) ? result.entries : [])
         } catch {
           // 日志读取失败不打断面板主流程
         } finally {
           if (mountedRef.current) setLogsBusy(false)
         }
-      }, [callRead])
+      }, [callRead, gameId])
 
       const loadSettings = React.useCallback(async () => {
         if (!gameId) {
@@ -346,8 +350,12 @@ window.__ModuleLoader__.load({
       }, [callRead, gameId])
 
       const loadClassicSettings = React.useCallback(async () => {
+        if (!gameId) {
+          if (mountedRef.current) setClassicSettings(null)
+          return
+        }
         try {
-          const result = await callRead('classic-settings')
+          const result = await callRead('classic-settings', { gameId })
           if (!mountedRef.current) return
           if (result && Number.isSafeInteger(result.recentChronicleRows) && Number.isSafeInteger(result.historyRounds)) {
             setClassicSettings({
@@ -364,7 +372,20 @@ window.__ModuleLoader__.load({
         } catch {
           if (mountedRef.current) setClassicSettings(null)
         }
-      }, [callRead])
+      }, [callRead, gameId])
+
+      const loadCompactionSettings = React.useCallback(async () => {
+        const requestId = compactionSettingsRequestRef.current + 1
+        compactionSettingsRequestRef.current = requestId
+        try {
+          const result = await callRead('compaction-settings', gameId ? { gameId } : {})
+          if (mountedRef.current && compactionSettingsRequestRef.current === requestId) {
+            setCompactionSettings(result && typeof result === 'object' ? result : null)
+          }
+        } catch {
+          if (mountedRef.current && compactionSettingsRequestRef.current === requestId) setCompactionSettings(null)
+        }
+      }, [callRead, gameId])
 
       const loadTemplates = React.useCallback(async () => {
         if (!gameId) {
@@ -392,7 +413,7 @@ window.__ModuleLoader__.load({
           let status = null
           let failure = null
           try {
-            status = await call(ui, 'host-status')
+            status = await call(ui, 'host-status', gameId ? { gameId } : {})
           } catch (error) {
             failure = error
           }
@@ -425,7 +446,7 @@ window.__ModuleLoader__.load({
           }
           return true
         }
-      }, [ui])
+      }, [ui, gameId])
 
       const load = React.useCallback(async (options = {}) => {
         const silent = options.silent === true
@@ -444,6 +465,7 @@ window.__ModuleLoader__.load({
           setError('')
         } catch (err) {
           const allowed = await syncHostGate()
+          if (!allowed) loadCompactionSettings()
           if (mountedRef.current && allowed) {
             setError(messageOf(err))
             setLogsOpen(true)
@@ -452,7 +474,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (mountedRef.current) setLoading(false)
         }
-      }, [callRead, gameId, loadLogs, syncHostGate])
+      }, [callRead, gameId, loadCompactionSettings, loadLogs, syncHostGate])
 
       React.useEffect(() => {
         setEditing(null)
@@ -485,6 +507,8 @@ window.__ModuleLoader__.load({
         setCalibrateDraft('')
         setCalibrateSaving(false)
         setHostGate(null)
+        setCompactionSettings(null)
+        setCompactionBusy(false)
         setClassicSettings(null)
         setClassicDrafts({ recentChronicleRows: '15', historyRounds: '5' })
         setClassicBusy(false)
@@ -510,6 +534,7 @@ window.__ModuleLoader__.load({
         const init = async () => {
           const allowed = await syncHostGate()
           if (cancelled) return
+          loadCompactionSettings()
           if (!allowed) {
             setLoading(false)
             return
@@ -522,7 +547,7 @@ window.__ModuleLoader__.load({
         }
         void init()
         return () => { cancelled = true }
-      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, loadTemplates, syncHostGate])
+      }, [gameId, load, loadSettings, loadInjectionSettings, loadClassicSettings, loadCompactionSettings, loadTemplates, syncHostGate])
 
       const rows = Array.isArray(view?.rows) ? view.rows : []
       const hiddenRowIds = Array.isArray(view?.hiddenRowIds) ? view.hiddenRowIds : []
@@ -1152,6 +1177,7 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const result = await call(ui, 'set-classic-settings', {
+            gameId,
             patch: {
               recentChronicleRows: Number(recentText),
               historyRounds: Number(historyText),
@@ -1365,7 +1391,7 @@ window.__ModuleLoader__.load({
         const name = templateNameDraft.trim()
         if (!name) throw new Error('请先填写模板名称。')
         if (!templateForm) throw new Error('模板尚未读取完成。')
-        await call(ui, 'save-template-preset', { name, template: templateForm, activate: false })
+        await call(ui, 'save-template-preset', { gameId, name, template: templateForm, activate: false })
         if (!mountedRef.current) return
         setTemplateNameDraft('')
         setNotice(`已保存模板预设「${name}」。可在预设列表点「本局使用」生效。`)
@@ -1397,7 +1423,7 @@ window.__ModuleLoader__.load({
       })
 
       const onSetActivePreset = name => withBusy(setTemplateBusy, async () => {
-        await call(ui, 'set-active-template', { name })
+        await call(ui, 'set-active-template', { gameId, name })
         if (!mountedRef.current) return
         setNotice(`全局默认模板已设为「${name}」，继承全局的对局下次读取时使用它。`)
         await load({ silent: true })
@@ -1412,7 +1438,7 @@ window.__ModuleLoader__.load({
           setNotice('已取消删除模板预设。')
           return
         }
-        await call(ui, 'delete-template-preset', { name })
+        await call(ui, 'delete-template-preset', { gameId, name })
         if (!mountedRef.current) return
         setNotice(`已删除模板预设「${name}」。`)
         await load({ silent: true })
@@ -1477,7 +1503,7 @@ window.__ModuleLoader__.load({
           autoUpdateFrequency: Number(updateDrafts.autoUpdateFrequency),
           updateBatchSize: Number(updateDrafts.updateBatchSize),
         }
-        const saved = await call(ui, 'set-update-settings', { patch })
+        const saved = await call(ui, 'set-update-settings', { gameId, patch })
         if (!mountedRef.current) return
         setUpdateEditing(false)
         setNotice(`更新配置已保存：自动阈值 ${saved.autoUpdateThreshold} 楼，频率 ${saved.autoUpdateFrequency} 楼，每批最多 ${saved.updateBatchSize} 楼。`)
@@ -1501,13 +1527,67 @@ window.__ModuleLoader__.load({
         loadLogs()
         loadInjectionSettings()
         loadClassicSettings()
+        loadCompactionSettings()
         loadTemplates()
+      }
+
+      const refreshAfterGateChange = async () => {
+        const allowed = await syncHostGate()
+        if (allowed) {
+          setError('')
+          load({ silent: true })
+          loadSettings()
+          loadInjectionSettings()
+          loadClassicSettings()
+          loadTemplates()
+          if (logsOpen) loadLogs()
+        }
+        return allowed
+      }
+
+      const onToggleCompactionMaster = async () => {
+        if (compactionBusy) return
+        setCompactionBusy(true)
+        try {
+          const next = !(compactionSettings?.masterEnabled === true)
+          const result = await call(ui, 'set-compaction-master', { enabled: next, ...(gameId ? { gameId } : {}) })
+          if (mountedRef.current) {
+            setCompactionSettings(result && typeof result === 'object' ? result : null)
+            setNotice(next ? '总开关已开启。新创建的对局默认开启本局接管；已有对局沿用各自的本局开关。' : '总开关已关闭，插件功能暂停；单局设置已保留。')
+          }
+          await refreshAfterGateChange()
+        } catch (error) {
+          if (mountedRef.current) setError(messageOf(error))
+        } finally {
+          if (mountedRef.current) setCompactionBusy(false)
+        }
+      }
+
+      const onToggleGameCompaction = async () => {
+        if (compactionBusy || !gameId) return
+        setCompactionBusy(true)
+        try {
+          const next = !(compactionSettings?.gameSetting === true)
+          const result = await call(ui, 'set-game-compaction', { gameId, enabled: next })
+          if (mountedRef.current) {
+            setCompactionSettings(result && typeof result === 'object' ? result : null)
+            setNotice(next
+              ? (result?.masterEnabled === true ? '本局接管已开启。' : '本局接管已设为开启；总开关未开启，仅作预配置。')
+              : '本局接管已关闭，本局已有数据保留。')
+          }
+          await refreshAfterGateChange()
+        } catch (error) {
+          if (mountedRef.current) setError(messageOf(error))
+        } finally {
+          if (mountedRef.current) setCompactionBusy(false)
+        }
       }
 
       const retryHostGate = async () => {
         if (loading) return
         setLoading(true)
         const allowed = await syncHostGate()
+        loadCompactionSettings()
         if (!allowed) {
           if (mountedRef.current) setLoading(false)
           return
@@ -1827,11 +1907,35 @@ window.__ModuleLoader__.load({
         return JSON.stringify(anchor)
       }
 
+      const compactionControls = compactionSettings && compactionSettings.hostSupports !== false
+        ? h('div', { className: 'sj-inject', 'data-compaction-controls': '1' },
+            h('div', { className: 'sj-inject-title' }, '记忆接管'),
+            h('div', { className: 'sj-inject-hint' }, '总开关关闭时，本插件所有功能不运行。首次开启后，新创建的对局默认开启本局接管，此前的对局默认关闭；关闭期间新建的对局默认关闭。单局开关可随时调整，关闭总开关不会清除单局设置。'),
+            h('label', { className: 'sj-check', key: 'compaction-master' },
+              h('input', {
+                type: 'checkbox', checked: compactionSettings.masterEnabled === true, disabled: compactionBusy,
+                'data-compaction-master': '1', 'aria-label': '总开关', onChange: onToggleCompactionMaster,
+              }),
+              h('span', null, '总开关（整个插件）')),
+            h('label', { className: 'sj-check', key: 'compaction-game' },
+              h('input', {
+                type: 'checkbox', checked: compactionSettings.gameSetting === true, disabled: compactionBusy || !gameId,
+                'data-compaction-game': '1', 'aria-label': '本局接管', onChange: onToggleGameCompaction,
+              }),
+              h('span', null, '本局由数据库接管')),
+            !gameId ? h('div', { className: 'sj-inject-hint' }, '请先打开一局对局后再设置本局开关。') : null,
+            h('div', { className: 'sj-inject-hint' }, compactionSettings.masterEnabled && compactionSettings.gameSetting === true
+              ? '本局已由数据库接管。'
+              : (compactionSettings.masterEnabled ? '本局接管未开启，插件在本局不运行。' : '总开关未开启，插件全部功能暂停；单局开关仅作预配置。')),
+            h('div', { className: 'sj-inject-hint' }, '开启接管的对局请勿使用酒馆自带的压缩上下文入口：误点会生成或更新压缩摘要，与本插件的纪要同时送入模型；对局已有的压缩摘要也无法由本插件排除。'))
+        : null
+
       if (hostGate && hostGate.allowed === false) {
         return h('div', { className: 'sj-panel' },
           h('style', null, CSS),
           h('div', { className: 'sj-title' }, '数据库'),
           h('div', { className: 'sj-box sj-error' }, hostGate.reason || '当前不满足运行条件，本插件不运行。'),
+          compactionControls,
           h('div', { className: 'sj-actions', style: { justifyContent: 'flex-start' } },
             h('button', {
               type: 'button', className: 'sj-btn sj-btn-small sj-btn-plain', disabled: loading,
@@ -1913,9 +2017,10 @@ window.__ModuleLoader__.load({
             onClick: () => setActiveTab(tab.id),
           }, tab.label))),
         h('div', { className: 'sj-tab-panel', 'data-tab-panel': 'settings', role: 'tabpanel', style: { display: activeTab === 'settings' ? 'flex' : 'none' } },
+        compactionControls,
         h('div', { className: 'sj-inject' },
           h('div', { className: 'sj-inject-title' }, '经典记忆窗口'),
-          h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。DSH Tavern 的剧情前台压缩模式为「关闭」时本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),
+          h('div', { className: 'sj-inject-hint' }, '全局设置，所有对局共用。开启总开关与本局接管后本插件才运行；正文只附带最近设定轮数的原文，纪要按窗口生成大总结。'),
           h('div', { className: 'sj-inject-grid' },
             h('label', { className: 'sj-field', key: 'recentChronicleRows' },
               h('span', { className: 'sj-label' }, '可见纪要窗口（条，1–200）'),
