@@ -1649,6 +1649,105 @@ test('client.js Panel：总开关与单局开关可在阻塞状态操作，开�
   harness.unmount()
 })
 
+test('client.js Panel：轮询发现门控关闭后刷新开关状态，不在陈旧勾选上做反操作', async () => {
+  const { harness, Panel } = loadPanelModule()
+  let master = true
+  let gameOn = true
+  const ui = {
+    apiVersion: 2,
+    async callHost(route, args) {
+      if (route === 'shujuku/host-status') {
+        if (!master) return { allowed: false, reason: '插件总开关未开启，本插件不运行。请在数据库面板打开总开关。', masterEnabled: false, gameEnabled: false, hostSupports: true }
+        if (!gameOn) return { allowed: false, reason: '本局尚未开启数据库接管，本插件不运行。请在数据库面板打开本局开关。', masterEnabled: true, gameEnabled: false, hostSupports: true }
+        return { allowed: true, reason: '', masterEnabled: true, gameEnabled: true, hostSupports: true }
+      }
+      if (route === 'shujuku/compaction-settings') {
+        return {
+          ok: true, hostSupports: true, masterEnabled: master, gameId: args?.gameId || null,
+          gameSetting: gameOn, gameEffective: master && gameOn, explicit: gameOn ? true : null, defaultEnabled: false,
+        }
+      }
+      if (route === 'shujuku/set-compaction-master') {
+        master = args.enabled === true
+        return await ui.callHost('shujuku/compaction-settings', args)
+      }
+      if (route === 'shujuku/set-game-compaction') {
+        gameOn = args.enabled === true
+        return await ui.callHost('shujuku/compaction-settings', args)
+      }
+      if (route === 'shujuku/read') {
+        if (!(master && gameOn)) {
+          throw Object.assign(new Error('插件总开关未开启，本插件不运行。请在数据库面板打开总开关。'), { code: 'SHUJUKU_HOST_GATE' })
+        }
+        return structuredClone(fullView())
+      }
+      if (route === 'shujuku/logs') return { entries: [] }
+      if (route === 'shujuku/settings') return { autoSummarize: true }
+      if (route === 'shujuku/classic-settings') return { ok: true, recentChronicleRows: 15, historyRounds: 5 }
+      if (route === 'shujuku/injection-settings') return { available: false, reason: '未绑定人物卡。', tables: [] }
+      if (route === 'shujuku/templates') return { ok: true, template: { sheets: [] }, presets: [], activePreset: '默认模板' }
+      throw new Error(`意外的宿主调用：${route}`)
+    },
+  }
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const longTimers = []
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 5000) {
+      const id = longTimers.length + 1
+      longTimers.push({ id, fn, cancelled: false })
+      return id
+    }
+    return originalSetTimeout(fn, ms, ...args)
+  }
+  globalThis.clearTimeout = id => {
+    const entry = typeof id === 'number' ? longTimers.find(item => item.id === id) : null
+    if (entry) {
+      entry.cancelled = true
+      return
+    }
+    return originalClearTimeout(id)
+  }
+  try {
+    const render = () => Panel({ ui, gameId: 'g1' })
+    const inputByData = (tree, key) => elementsOf(tree).find(el => el.type === 'input' && el.props?.['data-compaction-' + key] === '1')
+    const settle = async () => {
+      let tree = harness.render(render)
+      for (let i = 0; i < 8; i += 1) {
+        await new Promise(resolve => originalSetTimeout(resolve, 0))
+        tree = harness.render(render)
+      }
+      return tree
+    }
+    let tree = await settle()
+    assert.ok(textOf(tree).includes('茶馆会面'))
+    assert.equal(inputByData(tree, 'master').props.checked, true)
+    assert.equal(longTimers.length, 1)
+
+    // 面板外的改动使总开关关闭；下一次轮询读业务数据失败后应切到阻塞视图并刷新为真实开关状态
+    master = false
+    await longTimers[0].fn()
+    tree = await settle()
+    const text = textOf(tree)
+    assert.ok(text.includes('插件总开关未开启'))
+    assert.equal(inputByData(tree, 'master').props.checked, false)
+    assert.equal(inputByData(tree, 'game').props.checked, true)
+    assert.ok(text.includes('单局开关仅作预配置'))
+    assert.ok(!text.includes('本局已由数据库接管'))
+
+    // 此时点击总开关应重新开启，而不是按陈旧状态再次发送关闭
+    await inputByData(tree, 'master').props.onChange({ target: { checked: true } })
+    tree = await settle()
+    assert.equal(master, true)
+    assert.equal(inputByData(tree, 'master').props.checked, true)
+    assert.ok(textOf(tree).includes('茶馆会面'))
+    harness.unmount()
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  }
+})
+
 test('client.js Panel 页签：默认显示纪要页签，点击页签只显示对应面板', async () => {
   let moduleDef = null
   const fakeWindow = { __ModuleLoader__: { load(definition) { moduleDef = definition } } }

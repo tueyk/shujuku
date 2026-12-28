@@ -26,7 +26,11 @@ test('压缩开关：开着期间新建默认开，既存与关闭期间新建�
   assert.equal(defaultGameCompactionEnabled(control, 4000), false)
   assert.equal(defaultGameCompactionEnabled(control, 5000), true)
   assert.equal(defaultGameCompactionEnabled(control, 6000), true)
-  assert.equal(defaultGameCompactionEnabled(control, null), true)
+  // 无从判断创建时间时不能当作新局，避免误声明接管策略
+  assert.equal(defaultGameCompactionEnabled(control, null), false)
+  assert.equal(defaultGameCompactionEnabled(control, undefined), false)
+  assert.equal(defaultGameCompactionEnabled(control, 'bad'), false)
+  assert.equal(defaultGameCompactionEnabled(control, NaN), false)
 
   control = disableMasterCompaction(control, 7000)
   assert.equal(control.masterEnabled, false)

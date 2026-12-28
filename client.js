@@ -262,6 +262,7 @@ window.__ModuleLoader__.load({
       const [hostGate, setHostGate] = React.useState(null)
       const [compactionSettings, setCompactionSettings] = React.useState(null)
       const [compactionBusy, setCompactionBusy] = React.useState(false)
+      const compactionSettingsRequestRef = React.useRef(0)
       const [classicSettings, setClassicSettings] = React.useState(null)
       const [classicDrafts, setClassicDrafts] = React.useState({ recentChronicleRows: '15', historyRounds: '5' })
       const [classicBusy, setClassicBusy] = React.useState(false)
@@ -374,11 +375,15 @@ window.__ModuleLoader__.load({
       }, [callRead, gameId])
 
       const loadCompactionSettings = React.useCallback(async () => {
+        const requestId = compactionSettingsRequestRef.current + 1
+        compactionSettingsRequestRef.current = requestId
         try {
           const result = await callRead('compaction-settings', gameId ? { gameId } : {})
-          if (mountedRef.current) setCompactionSettings(result && typeof result === 'object' ? result : null)
+          if (mountedRef.current && compactionSettingsRequestRef.current === requestId) {
+            setCompactionSettings(result && typeof result === 'object' ? result : null)
+          }
         } catch {
-          if (mountedRef.current) setCompactionSettings(null)
+          if (mountedRef.current && compactionSettingsRequestRef.current === requestId) setCompactionSettings(null)
         }
       }, [callRead, gameId])
 
@@ -460,6 +465,7 @@ window.__ModuleLoader__.load({
           setError('')
         } catch (err) {
           const allowed = await syncHostGate()
+          if (!allowed) loadCompactionSettings()
           if (mountedRef.current && allowed) {
             setError(messageOf(err))
             setLogsOpen(true)
@@ -468,7 +474,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (mountedRef.current) setLoading(false)
         }
-      }, [callRead, gameId, loadLogs, syncHostGate])
+      }, [callRead, gameId, loadCompactionSettings, loadLogs, syncHostGate])
 
       React.useEffect(() => {
         setEditing(null)
@@ -1565,7 +1571,9 @@ window.__ModuleLoader__.load({
           const result = await call(ui, 'set-game-compaction', { gameId, enabled: next })
           if (mountedRef.current) {
             setCompactionSettings(result && typeof result === 'object' ? result : null)
-            setNotice(next ? '本局接管已开启。' : '本局接管已关闭，本局已有数据保留。')
+            setNotice(next
+              ? (result?.masterEnabled === true ? '本局接管已开启。' : '本局接管已设为开启；总开关未开启，仅作预配置。')
+              : '本局接管已关闭，本局已有数据保留。')
           }
           await refreshAfterGateChange()
         } catch (error) {

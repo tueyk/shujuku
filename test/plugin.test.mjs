@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../index.mjs'
+import { createChronicleService } from '../lib/service.mjs'
 import { RECORD_VERSION } from '../lib/chronicle.mjs'
 import { unpackTurnData } from '../lib/storage.mjs'
 import { normalizeGlobalState } from '../lib/global-state.mjs'
@@ -117,11 +118,12 @@ function createFakeHost({
   const turns = new Map([[1, { input: '', text: '开场白：故事开始。' }]])
   const versions = new Map([[1, 'v1']])
   const state = { gameId: GAME, turn: 1, generating: false, settling: false, busy: false }
-  const calls = { listTurnData: [], getHistory: [], saveTurnData: [], runTask: [] }
+  const calls = { listTurnData: [], getHistory: [], saveTurnData: [], runTask: [], listGames: 0 }
   const turnSectionDefs = []
   const historyWindowDefs = []
   let currentCardId = cardId
   let runTask = runTaskImpl || (async () => ({ text: '' }))
+  let listGamesOverride = null
 
   const tavern = {
     apiVersion: 8,
@@ -151,7 +153,9 @@ function createFakeHost({
         if (index >= 0) compactionPolicyDefs.splice(index, 1)
       }
     },
-    async listGames() {
+    async listGames(args) {
+      calls.listGames += 1
+      if (listGamesOverride) return await listGamesOverride(args)
       return [...gameCatalog.values()].map(game => ({
         ...game, chatId: `chat-${game.gameId}`, title: game.gameId, card: '', cardName: '', mode: 'story', updatedAt: game.createdAt,
       }))
@@ -287,6 +291,7 @@ function createFakeHost({
     get compactionPolicyDef() { return compactionPolicyDefs[0] || null },
     get compactionPolicyDefs() { return compactionPolicyDefs },
     addGame(gameId, createdAt = 1000) { gameCatalog.set(gameId, { gameId, createdAt }) },
+    setListGames(fn) { listGamesOverride = typeof fn === 'function' ? fn : null },
     setCardId(id) { currentCardId = id },
     setRunTask(fn) { runTask = fn },
     async triggerSettled(info = {}) {
@@ -3342,6 +3347,111 @@ test('开关默认与持久：总开关开着期间新建默认开、既存与�
   } finally {
     Date.now = realNow
   }
+})
+
+test('开关失败兜底：查不到对局创建时间时不误判为新局，不声明策略也不放行业务', async () => {
+  const host = createFakeHost({ defaultCompactionEnabled: false })
+  const realNow = Date.now
+  const now = 5000
+  Date.now = () => now
+  try {
+    await callHost(host, 'set-compaction-master', { enabled: true })
+    host.addGame('g-unknown', 6000)
+    host.setListGames(async () => { throw new Error('listGames unavailable') })
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-unknown' }), null)
+    const status = await callHost(host, 'host-status', { gameId: 'g-unknown' })
+    assert.equal(status.allowed, false)
+    let settings = await callHost(host, 'compaction-settings', { gameId: 'g-unknown' })
+    assert.equal(settings.gameSetting, false)
+    assert.equal(settings.gameEffective, false)
+    assert.equal(settings.defaultEnabled, false)
+    await assert.rejects(callHost(host, 'read', { gameId: 'g-unknown' }), /本局/)
+
+    // 列表恢复后能按真实创建时间判定为开启期间新建
+    host.setListGames(null)
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-unknown' }), { foreground: { mode: 'off' } })
+
+    // 宿主列表成功但暂时查不到该对局时同样不默认接管
+    host.addGame('g-missing', 6000)
+    host.setListGames(async () => [])
+    assert.equal(await host.compactionPolicyDef.resolve({ gameId: 'g-missing' }), null)
+    await callHost(host, 'set-game-compaction', { gameId: 'g-missing', enabled: true })
+    assert.deepEqual(await host.compactionPolicyDef.resolve({ gameId: 'g-missing' }), { foreground: { mode: 'off' } })
+    settings = await callHost(host, 'compaction-settings', { gameId: 'g-missing' })
+    assert.equal(settings.explicit, true)
+    assert.equal(settings.gameSetting, true)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('开关持久：写入保留插件根字段与整局未知字段，新服务实例重启后设置与默认判定保持', async () => {
+  const host = createFakeHost({ defaultCompactionEnabled: false })
+  host.pluginDataState.value = {
+    unrelatedRoot: { keep: true },
+    compactionControl: { version: 1, masterEnabled: false, intervals: [] },
+  }
+  host.addGame('g-old', 3000)
+  host.gameDataMap.set('g-old', { unrelatedGame: { keep: true }, autoSummarize: true })
+  const realNow = Date.now
+  let now = 5000
+  Date.now = () => now
+  try {
+    await callHost(host, 'set-compaction-master', { enabled: true, gameId: 'g-old' })
+    await callHost(host, 'set-game-compaction', { gameId: 'g-old', enabled: true })
+    host.addGame('g-new', 6000)
+    assert.deepEqual(host.pluginDataState.value.unrelatedRoot, { keep: true })
+    assert.equal(host.pluginDataState.value.compactionControl.masterEnabled, true)
+    assert.deepEqual(host.gameDataMap.get('g-old'), { unrelatedGame: { keep: true }, autoSummarize: true, compactionEnabled: true })
+
+    // 新服务实例模拟插件重启：总开关时段与单局设置从持久层恢复
+    const restarted = createChronicleService(host.tavern)
+    assert.deepEqual(await restarted.resolveCompactionPolicy('g-old'), { foreground: { mode: 'off' } })
+    assert.deepEqual(await restarted.resolveCompactionPolicy('g-new'), { foreground: { mode: 'off' } })
+    host.addGame('g-existing', 4000)
+    assert.equal(await restarted.resolveCompactionPolicy('g-existing'), null)
+    assert.equal(await restarted.resolveCompactionPolicy(''), null)
+    assert.equal(await restarted.resolveCompactionPolicy(undefined), null)
+    assert.ok(host.calls.listGames >= 2)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('运行门控：除门控状态与开关接口外，全部业务接口受总开关与单局开关硬闸约束', async () => {
+  const host = createFakeHost({ defaultCompactionEnabled: false })
+  const ungated = new Set([
+    'shujuku/host-status', 'shujuku/compaction-settings',
+    'shujuku/set-compaction-master', 'shujuku/set-game-compaction',
+  ])
+  const gatedRoutes = [...host.handlers.keys()].filter(route => !ungated.has(route))
+  assert.ok(gatedRoutes.length >= 30)
+  for (const route of gatedRoutes) {
+    await assert.rejects(
+      host.handlers.get(route)({ gameId: GAME }),
+      error => error?.code === 'SHUJUKU_HOST_GATE' && /总开关/.test(error.message),
+      route,
+    )
+  }
+  const realNow = Date.now
+  Date.now = () => 5000
+  try {
+    await callHost(host, 'set-compaction-master', { enabled: true })
+  } finally {
+    Date.now = realNow
+  }
+  for (const route of gatedRoutes) {
+    await assert.rejects(
+      host.handlers.get(route)({ gameId: GAME }),
+      error => error?.code === 'SHUJUKU_HOST_GATE' && /本局/.test(error.message),
+      route,
+    )
+  }
+  // 开关接口不受硬闸影响，可在阻塞状态下读写
+  const settings = await callHost(host, 'set-game-compaction', { gameId: GAME, enabled: true })
+  assert.equal(settings.masterEnabled, true)
+  assert.equal(settings.gameSetting, true)
+  assert.equal(settings.gameEffective, true)
 })
 
 test('经典大总结：达到可见窗口后才允许追加，增量保存并只隐藏写入前可见纪要，新行可见且可继续整理', async () => {
